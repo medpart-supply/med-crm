@@ -208,6 +208,7 @@ tr.fresh:hover > td{background:#DBEDE2}
 @media (max-width:900px){ .tstrip{grid-template-columns:repeat(14,132px)} }
 
 /* ---------- modal ---------- */
+.modal input,.modal select,.modal textarea{scroll-margin-block:96px}
 .scrim{position:fixed;inset:0;background:rgba(20,30,26,.5);display:flex;align-items:flex-start;justify-content:center;padding:5vh 16px;z-index:100;overflow:auto}
 .modal{background:var(--surface);border-radius:var(--radius);width:100%;max-width:820px;box-shadow:0 30px 70px -30px rgba(0,0,0,.6)}
 .modal header{padding:15px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
@@ -913,7 +914,7 @@ const LOCS = {
 const ORDER = ["apteka","senior","feldsher","doctors","post"];
 const STOCK = ["apteka","senior","feldsher","post"];   // де медикаменти реально зберігаються
 const SKEY = "medcrm:v1";
-const BUILD = "збірка 23.11.2026 · поштучне введення";
+const BUILD = "збірка 04.12.2026 · захист введеного";
 
 let S = null;          // стан
 let tab = "dash";      // активна вкладка
@@ -3027,7 +3028,8 @@ function trModal(){
     <div class="field" style="margin-top:12px"><label>Примітка до акта</label>
       <input type="text" id="tr-note" placeholder="стан, тара, особливі умови"></div>
     <p class="sub2" style="margin-top:10px">Медикаменти списуються зі складу аптеки за принципом FEFO; партії запам'ятовуються, тож акт можна скасувати.</p>`,
-    [{t:"Скасувати", f:close},{t:"Оформити акт і списати", cls:"primary", f:go}]);
+    [{t:"Скасувати", f:close},{t:"Оформити акт і списати", cls:"primary", f:go}],
+    {dirty:()=>lines.length > 0});
 
   attachPicker("tr-find", "tr-pick", rows, id => {
     const r = rows.find(x => x.itemId === id);
@@ -3544,7 +3546,9 @@ function invEditModal(id){
 
   const draw = ()=>{
     modal(`Зміни по накладній ${esc(r.no)}`, body(),
-      [{t:"Зберегти зміни", cls:"primary", f:apply},{t:"Закрити", f:close}]);
+      [{t:"Зберегти зміни", cls:"primary", f:apply},{t:"Закрити", f:close}],
+      {dirty:()=>add.length > 0 || st.some(x => x.drop || Math.abs(x.q - x.l.qty) > 0.0001
+        || Math.abs(x.p - (x.l.price||0)) > 0.005 || x.e !== (x.l.expiry||""))});
     document.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>{ keep(); st[+b.dataset.d].drop = !st[+b.dataset.d].drop; draw(); });
     document.querySelectorAll("[data-ad]").forEach(b=>b.onclick=()=>{ keep(); add.splice(+b.dataset.ad,1); draw(); });
     attachPicker("ie-find", "ie-pick", S.items.slice().sort((a,b)=>a.name.localeCompare(b.name,"uk"))
@@ -5998,14 +6002,22 @@ function layer(title, body, btns){
     <div class="body">${body}</div>
     <footer>${(btns||[]).map((b,i)=>`<button class="btn ${b.cls||""}" data-lk="${i}">${b.t}</button>`).join("")}</footer>
   </div></div>`;
-  const shut = ()=>{ root.innerHTML = ""; document.removeEventListener("keydown", esc2); };
+  const shut = ()=>{ root.innerHTML = ""; document.removeEventListener("keydown", esc2);
+    if(layerShut === shut) layerShut = null; };
   function esc2(e){ if(e.key === "Escape"){ const b = (btns||[])[0]; if(b && b.f) b.f(); else shut(); } }
   root.querySelector(".x").onclick = ()=>{ const b = (btns||[])[0]; if(b && b.f) b.f(); else shut(); };
   (btns||[]).forEach((b,i)=>{ root.querySelector(`[data-lk="${i}"]`).onclick = b.f; });
   document.addEventListener("keydown", esc2);
+  layerShut = shut;
   return shut;
 }
-const layerClose = ()=>{ document.getElementById("scan-root").innerHTML = ""; };
+/* закриваємо верхній шар разом з його обробником Esc: інакше кожен
+   відкритий шар лишав по собі слухача, і наступний Esc гасив чуже вікно */
+let layerShut = null;
+const layerClose = ()=>{
+  if(layerShut) return layerShut();
+  document.getElementById("scan-root").innerHTML = "";
+};
 
 /* ---------- сканування штрихкодів камерою ----------
    Спершу пробуємо вбудований у браузер BarcodeDetector (Chrome на Android).
@@ -6299,7 +6311,8 @@ function newRxModal(cito){
     <p class="sub2" style="margin:10px 0 0">${cito
       ? "Терміновий рецепт не потребує погодження: списання відбувається одразу зі складу аптеки, поза ланцюгом постів."
       : "Призначення спершу перевіряє старша медсестра, після погодження списання йде за ланцюгом: пост медсестри → старша медсестра. Склад аптеки за призначеннями не списується."}</p>`,
-    [{t:"Скасувати", f:close},{t:cito?"Виписати Cito!":"Створити призначення", cls:"primary", f:submit}]);
+    [{t:"Скасувати", f:close},{t:cito?"Виписати Cito!":"Створити призначення", cls:"primary", f:submit}],
+    {dirty:()=>lines.length > 0});
 
   const rkEl = document.getElementById("rx-rank"), ctEl = document.getElementById("rx-cat");
   if(rkEl && ctEl) rkEl.oninput = ()=>{
@@ -6865,7 +6878,8 @@ function newReqModal(preId){
     </div>
     <div id="lines"></div>
     <div class="field" style="margin-top:12px"><label>Примітка</label><input type="text" id="note" placeholder="Наприклад: поповнення укладки на добове чергування"></div>`,
-    [{t:"Скасувати", f:close},{t:"Подати заявку", cls:"primary", f:submit}]);
+    [{t:"Скасувати", f:close},{t:"Подати заявку", cls:"primary", f:submit}],
+    {dirty:()=>lines.length > 0});
 
   attachPicker("req-find", "pick", rows);
   if(preId){
@@ -7814,7 +7828,15 @@ function viewHist(){
   }
 }
 
-/* ---------- модалка ---------- */
+/* ---------- модалка ----------
+   Головне тут — не згубити введене. Раніше будь-який клік по тлу закривав
+   вікно: достатньо було виділити текст у полі й відпустити мишу за межами
+   вікна — подія click приходила на тло, і вся виписка зникала. Тепер тло
+   закриває вікно лише тоді, коли натиск і відпускання були саме на тлі,
+   а якщо у формі вже щось введено — спершу перепитуємо. */
+let mGuard = null;      /* функція вікна: «чи є незбережене» */
+let mTouched = false;   /* чи людина взагалі щось вводила */
+
 function modal(title, body, btns, opts){
   const noclose = opts && opts.noclose;
   $("#modal-root").innerHTML = `<div class="scrim"><div class="modal" role="dialog" aria-modal="true">
@@ -7822,16 +7844,58 @@ function modal(title, body, btns, opts){
     <div class="body">${body}</div>
     <footer>${(btns||[]).map((b,i)=>`<button class="btn ${b.cls||""}" data-k="${i}">${b.t}</button>`).join("")}</footer>
   </div></div>`;
+  const root = $("#modal-root");
+  mGuard = opts && typeof opts.dirty === "function" ? opts.dirty : null;
+  mTouched = false;
+  /* запам'ятовуємо початкові значення, щоб бачити, що людина змінила */
+  root.querySelectorAll("input,textarea,select").forEach(f=>{ f.dataset.m0 = f.value || ""; });
+  root.addEventListener("input", e=>{
+    if(e.isTrusted && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) mTouched = true; }, true);
+  root.addEventListener("change", e=>{
+    if(e.isTrusted && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) mTouched = true; }, true);
+
   if(!noclose){
-    $("#modal-root").querySelector(".x").onclick = close;
-    $("#modal-root").querySelector(".scrim").onclick = e=>{ if(e.target.classList.contains("scrim")) close(); };
+    root.querySelector(".x").onclick = askClose;
+    const sc = root.querySelector(".scrim");
+    let onBack = false;
+    sc.addEventListener("mousedown", e=>{ onBack = e.target === sc; });
+    sc.addEventListener("touchstart", e=>{ onBack = e.target === sc; }, {passive:true});
+    sc.onclick = e=>{ const was = onBack; onBack = false; if(e.target === sc && was) askClose(); };
     document.addEventListener("keydown", escClose);
   }
   (btns||[]).forEach((b,i)=>{ $(`#modal-root [data-k="${i}"]`).onclick = b.f; });
   pwToggle($("#modal-root"));
 }
-function close(){ $("#modal-root").innerHTML=""; document.removeEventListener("keydown", escClose); }
-function escClose(e){ if(e.key==="Escape") close(); }
+
+/* чи є у вікні що втрачати */
+function modalDirty(){
+  const root = $("#modal-root");
+  if(!root || !root.firstChild) return false;
+  if(mGuard){ try{ if(mGuard()) return true; }catch(e){} }
+  if(!mTouched) return false;
+  return [...root.querySelectorAll("input,textarea")].some(f=>{
+    if(f.disabled || f.type === "hidden") return false;
+    if(/-find$/.test(f.id||"")) return false;                      /* пошукові поля — не дані */
+    if(f.type === "checkbox" || f.type === "radio") return f.checked !== f.defaultChecked;
+    const v = String(f.value||"").trim();
+    return v !== "" && v !== String(f.dataset.m0||"").trim();
+  });
+}
+
+/* закриття «випадковими» шляхами: тло, ×, Esc */
+function askClose(){
+  if(!modalDirty()) return close();
+  layer("Закрити без збереження?", `
+    <p>У формі вже є введені дані. Якщо закрити вікно, їх буде втрачено —
+      призначення чи документ не збережеться.</p>
+    <p class="sub2">Щоб зберегти, повернітесь і натисніть кнопку збереження внизу вікна.</p>`,
+    [{t:"Повернутися до введення", cls:"primary", f:layerClose},
+     {t:"Закрити й втратити", cls:"danger", f:()=>{ layerClose(); close(); }}]);
+}
+
+function close(){ $("#modal-root").innerHTML=""; mGuard = null; mTouched = false;
+  document.removeEventListener("keydown", escClose); }
+function escClose(e){ if(e.key==="Escape" && !document.getElementById("scan-root").firstChild) askClose(); }
 
 /* ---------- старт ---------- */
 (async ()=>{ await load(); if(!loadBroken) render(); })();
