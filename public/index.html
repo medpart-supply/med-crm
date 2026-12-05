@@ -914,14 +914,14 @@ const LOCS = {
 const ORDER = ["apteka","senior","feldsher","doctors","post"];
 const STOCK = ["apteka","senior","feldsher","post"];   // де медикаменти реально зберігаються
 const SKEY = "medcrm:v1";
-const BUILD = "збірка 05.12.2026 · особовий склад";
+const BUILD = "збірка 05.12.2026 · два списки обслуговування";
 
 let S = null;          // стан
 let tab = "dash";      // активна вкладка
 let sub = {apteka:"stock", req:"pending", units:"senior", feld:"stock", terms:"mine", jour:"temp", jourF:"out", staff:"card"};
 let flt = {stock:"", cat:"", unit:"", hist:"", histType:"all", month:"", monthKind:"", from:"", to:"", cat2:"all", aFrom:"", aTo:"", aKind:"cito", aNo:"", aw:"",
   oSrc:"", oFrom:"", oTo:"", oKind:"all", oFind:"",
-  sq:"", sUnit:"", sCat:"", dzFrom:"", dzTo:"", dzUnit:"", dzSt:""};
+  sq:"", sUnit:"", sCat:"", sList:"", dzFrom:"", dzTo:"", dzUnit:"", dzSt:"", dzList:""};
 
 const uid = p => p + "-" + Math.random().toString(36).slice(2,8) + Date.now().toString(36).slice(-3);
 const today = () => { const d=new Date(); d.setHours(0,0,0,0); return d; };
@@ -1368,7 +1368,7 @@ function takeFEFO(loc, itemId, need){
 
 /* ---------- ланцюг списання за рецептом ----------
    Спершу пост медсестри, далі старша медсестра, і лише потім склад аптеки. */
-const RANKS = ["курсант","солдат","старший солдат","молодший сержант","сержант","старший сержант",
+const RANKS = ["рекрут","курсант","солдат","старший солдат","молодший сержант","сержант","старший сержант",
   "головний сержант","штаб-сержант","майстер-сержант","старший майстер-сержант","головний майстер-сержант",
   "молодший лейтенант","лейтенант","старший лейтенант","капітан","майор","підполковник","полковник",
   "працівник ЗСУ / НГУ"];
@@ -1909,13 +1909,16 @@ function viewDash(){
   /* диспансеризація: хто прострочив планову дату — лише для тих, хто веде картотеку */
   if(canStaff() && staffAll().length){
     const nowD = today();
-    const owed = staffAll().filter(r => r.plan && !r.fact && dparse(r.plan) < nowD
+    /* план диспансеризації ведеться по постійному складу; курсанти проходять
+       медогляди за своїм графіком, тому в цьому блоці їх не рахуємо */
+    const perm = staffAll().filter(r => slOf(r) === "perm");
+    const owed = perm.filter(r => r.plan && !r.fact && dparse(r.plan) < nowD
       && !["out","szch"].includes(r.status));
-    const noPlan = staffAll().filter(r => !r.plan && !r.fact && !["out","szch"].includes(r.status));
-    const okN = staffAll().filter(r => ["ok","vlk"].includes(r.status)).length;
-    if(owed.length || noPlan.length) v.insertAdjacentHTML("beforeend",
+    const noPlan = perm.filter(r => !r.plan && !r.fact && !["out","szch"].includes(r.status));
+    const okN = perm.filter(r => ["ok","vlk"].includes(r.status)).length;
+    if(perm.length && (owed.length || noPlan.length)) v.insertAdjacentHTML("beforeend",
       `<div class="card" style="margin-top:14px"><header><h3>Диспансеризація</h3><span class="spacer"></span>
-        <span class="eyebrow">пройшли ${okN} із ${staffAll().length} · ${Math.round(okN/staffAll().length*100)}%</span>
+        <span class="eyebrow">постійний склад: пройшли ${okN} із ${perm.length} · ${Math.round(okN/perm.length*100)}%</span>
         <button class="btn sm" id="d-dz">Журнал</button></header>
       <div class="grid g3" style="padding:14px">
         <div class="stat ${owed.length?"crit":"ok"}"><div class="eyebrow">Прострочили план</div>
@@ -7908,6 +7911,13 @@ const DZ = [["ok","Пройшов"],["vlk","Пройшов ВЛК"],["more","Д�
   ["trip","Відрядження"],["leave","Відпустка"],["decree","Декрет"],["hosp","Стац. лікування"],
   ["szch","СЗЧ"],["out","Вибув / звільняється"],["unk","Невідомо"]];
 const DZ_NAME = k => (DZ.find(x=>x[0]===k)||[,"Не планувався"])[1];
+/* два списки обслуговування: постійний склад (Форма №1) і курсанти на
+   навчальному зборі (Форма №2) — вони обліковуються й подаються окремо */
+const SLIST = [["perm","Постійний склад","Форма №1"],["var","Перемінний склад (курсанти)","Форма №2"]];
+const SL_NAME  = k => (SLIST.find(x=>x[0]===k)||SLIST[0])[1];
+const SL_SHORT = k => k === "var" ? "перемінний" : "постійний";
+const SL_FORM  = k => (SLIST.find(x=>x[0]===k)||SLIST[0])[2];
+const slOf = r => r.list === "var" ? "var" : "perm";
 const DZ_TAG  = {ok:"ok", vlk:"ok", more:"warn", no:"crit", trip:"", leave:"", decree:"",
   hosp:"warn", szch:"crit", out:"", unk:"warn"};
 
@@ -7956,6 +7966,12 @@ function fixDate(v){
   if(m) return `${m[1]}-${pad2(+m[2])}-${pad2(+m[3])}`;
   m = /^(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{4})/.exec(s);
   if(m) return `${m[3]}-${pad2(+m[2])}-${pad2(+m[1])}`;
+  /* старі .xls віддають дату числом: 39428 — це 01.12.2007 */
+  const n = parseFloat(s);
+  if(!isNaN(n) && n > 15000 && n < 60000){
+    const d = new Date(Date.UTC(1899,11,30) + Math.round(n)*86400000);
+    return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth()+1) + "-" + pad2(d.getUTCDate());
+  }
   return "";
 }
 /* «Пройшов», «пройшов ВЛК», «відрядження по 16.12.2026» → стан зі списку */
@@ -7981,7 +7997,8 @@ const staffBy = id => staffAll().find(x => x.id === id);
 const nameKey = s => String(s||"").toLowerCase().replace(/[’']/g,"'").replace(/\s+/g," ").trim();
 const staffByName = n => staffAll().find(x => nameKey(x.name) === nameKey(n));
 const staffCat = r => r.cat || (r.cadet ? "cad" : guessCat(r.rank||""));
-const staffLine = r => [r.rank0 || r.rank, r.unit, r.card ? "карта " + r.card : ""].filter(Boolean).join(" · ");
+const staffLine = r => [r.rank0 || r.rank, r.unit, slOf(r) === "var" ? "курсант, перемінний склад" : "",
+  r.card ? "карта " + r.card : ""].filter(Boolean).join(" · ");
 const ageOf = b => { const d = dparse(b); if(!d) return null;
   const t = today(); let a = t.getFullYear() - d.getFullYear();
   if(t.getMonth() < d.getMonth() || (t.getMonth() === d.getMonth() && t.getDate() < d.getDate())) a--;
@@ -8020,7 +8037,8 @@ function viewStaff(){
   function drawStaffList(){
     const q = (flt.sq||"").trim().toLowerCase();
     const list = staffAll().filter(r =>
-        (!flt.sUnit || r.unit === flt.sUnit)
+        (!flt.sList || slOf(r) === flt.sList)
+        && (!flt.sUnit || r.unit === flt.sUnit)
         && (!flt.sCat || staffCat(r) === flt.sCat)
         && (!q || [r.name, r.rank0, r.rank, r.unit, r.card, r.phone].some(v => String(v||"").toLowerCase().includes(q))))
       .sort((a,b)=>String(a.name).localeCompare(String(b.name),"uk"));
@@ -8036,17 +8054,23 @@ function viewStaff(){
         <div class="field" style="width:200px"><label>Категорія обліку</label>
           <select id="s-cat"><option value="">усі</option>
             ${CATS.filter(c=>c[0]!=="hst").map(c=>`<option value="${c[0]}" ${flt.sCat===c[0]?"selected":""}>${c[1]}</option>`).join("")}</select></div>
+        <div class="field" style="width:220px"><label>Список обслуговування</label>
+          <select id="s-list"><option value="">обидва (${staffAll().length})</option>
+            ${SLIST.map(x=>`<option value="${x[0]}" ${flt.sList===x[0]?"selected":""}>${x[1]} — ${
+              staffAll().filter(r=>slOf(r)===x[0]).length}</option>`).join("")}</select></div>
         <button class="btn" id="s-exp" style="height:37px">Вивантажити в Excel</button>
+        <button class="btn" id="s-f2" style="height:37px">Форма для ЦП МВС</button>
       </div>
       <div class="card"><header><h3>Картотека особового складу</h3><span class="spacer"></span>
           <span class="eyebrow">${list.length} із ${staffAll().length}</span></header>
         ${list.length ? `<div class="tw"><table><thead><tr><th>ПІБ</th><th>Звання</th><th>Підрозділ</th>
-          <th>№ картки</th><th class="num">Вік</th><th>Телефон</th><th>Диспансеризація</th>
+          <th>Склад</th><th>№ картки</th><th class="num">Вік</th><th>Телефон</th><th>Диспансеризація</th>
           ${med?`<th>Особливі відмітки</th>`:""}<th></th></tr></thead><tbody>
           ${list.map(r=>{const a = ageOf(r.born), n = staffRx(r).length; return `<tr>
             <td class="name">${esc(r.name)}${n?`<div class="sub2">${n} ${n===1?"призначення":"призначень"}</div>`:""}</td>
             <td class="sub2">${esc(r.rank0 || r.rank || "—")}${r.cadet?`<div class="sub2">курсант</div>`:""}</td>
             <td>${esc(r.unit||"—")}</td>
+            <td class="sub2">${slOf(r)==="var"?`<span class="tag acc"><span class="dot"></span>перемінний</span>`:"постійний"}</td>
             <td class="mono sub2">${esc(r.card||"—")}</td>
             <td class="num sub2">${a!=null?a:"—"}</td>
             <td class="mono sub2">${esc(r.phone||"—")}</td>
@@ -8061,6 +8085,8 @@ function viewStaff(){
       const f = $("#s-q"); if(f){ f.focus(); f.setSelectionRange(p,p); } };
     $("#s-unit").onchange = e => { flt.sUnit = e.target.value; render(); };
     $("#s-cat").onchange  = e => { flt.sCat = e.target.value; render(); };
+    $("#s-list").onchange = e => { flt.sList = e.target.value; render(); };
+    $("#s-f2").onclick = ()=>staffFormExport(list);
     $("#sbody").querySelectorAll("[data-sv]").forEach(b=>b.onclick=()=>staffCardModal(b.dataset.sv));
     $("#s-exp").onclick = ()=>staffExport(list);
   }
@@ -8074,7 +8100,8 @@ function viewStaff(){
     const inP = d => { const x = dparse(d); return x && (!from || x >= from) && (!to || x <= to); };
     const base = staffAll().filter(r => !["out","szch"].includes(r.status));
     const rows = staffAll().filter(r =>
-      (!flt.dzUnit || r.unit === flt.dzUnit)
+      (!flt.dzList || slOf(r) === flt.dzList)
+      && (!flt.dzUnit || r.unit === flt.dzUnit)
       && (flt.dzSt === "" || flt.dzSt == null ? true : flt.dzSt === "none" ? !r.status : r.status === flt.dzSt));
     const inPeriod = staffAll().filter(r => inP(r.fact) || inP(r.plan));
     const done = staffAll().filter(r => ["ok","vlk"].includes(r.status) && inP(r.fact));
@@ -8104,6 +8131,9 @@ function viewStaff(){
           <select id="dz-st"><option value="">усі</option>
             <option value="none" ${flt.dzSt==="none"?"selected":""}>не планувався</option>
             ${DZ.map(d=>`<option value="${d[0]}" ${flt.dzSt===d[0]?"selected":""}>${d[1]}</option>`).join("")}</select></div>
+        <div class="field" style="width:200px"><label>Склад</label>
+          <select id="dz-list"><option value="">обидва</option>
+            ${SLIST.map(x=>`<option value="${x[0]}" ${flt.dzList===x[0]?"selected":""}>${x[1]}</option>`).join("")}</select></div>
         <button class="btn" id="dz-exp" style="height:37px">Вивантажити в Excel</button>
       </div>
       <div class="grid g4" style="margin-bottom:14px">
@@ -8167,6 +8197,7 @@ function viewStaff(){
     $("#dz-from").onchange = onD; $("#dz-to").onchange = onD;
     $("#dz-unit").onchange = e => { flt.dzUnit = e.target.value; render(); };
     $("#dz-st").onchange   = e => { flt.dzSt = e.target.value; render(); };
+    $("#dz-list").onchange = e => { flt.dzList = e.target.value; render(); };
     $("#sbody").querySelectorAll("[data-dzv]").forEach(b=>b.onclick=()=>dzMarkModal(b.dataset.dzv));
     $("#dz-exp").onclick = ()=>dzExport(rows);
   }
@@ -8187,7 +8218,8 @@ function staffCardModal(id){
         <div class="n">${r.fact?"факт "+dstr(r.fact):r.plan?"план "+dstr(r.plan):"не планувався"}</div></div>
     </div>
     <div class="tw" style="margin-bottom:12px"><table><tbody>
-      <tr><td class="sub2" style="width:40%">Дата народження</td><td>${r.born?dstr(r.born)+(a!=null?` · ${a} ${a%10===1&&a%100!==11?"рік":a%10>=2&&a%10<=4&&(a%100<12||a%100>14)?"роки":"років"}`:""):"—"}</td></tr>
+      <tr><td class="sub2" style="width:40%">Список обслуговування</td><td>${esc(SL_NAME(slOf(r)))} · ${SL_FORM(slOf(r))}</td></tr>
+      <tr><td class="sub2">Дата народження</td><td>${r.born?dstr(r.born)+(a!=null?` · ${a} ${a%10===1&&a%100!==11?"рік":a%10>=2&&a%10<=4&&(a%100<12||a%100>14)?"роки":"років"}`:""):"—"}</td></tr>
       <tr><td class="sub2">Телефон</td><td class="mono">${esc(r.phone||"—")}</td></tr>
       <tr><td class="sub2">Примітка</td><td>${esc(r.note||"—")}</td></tr>
       ${med?`<tr><td class="sub2">Інвалідність</td><td>${esc(r.disab||"—")}</td></tr>
@@ -8226,6 +8258,8 @@ function staffEditModal(id){
         <datalist id="sf-units">${units.map(x=>`<option value="${esc(x)}"></option>`).join("")}</datalist></div>
       <div class="field"><label>№ амбулаторної картки</label>
         <input type="text" id="sf-card" value="${esc(r?r.card:"")}"></div>
+      <div class="field"><label>Список обслуговування</label>
+        <select id="sf-list">${SLIST.map(x=>`<option value="${x[0]}" ${r&&slOf(r)===x[0]?"selected":""}>${x[1]} · ${x[2]}</option>`).join("")}</select></div>
       <div class="field"><label>Категорія обліку</label>
         <select id="sf-cat"><option value="">визначити за званням</option>
           ${CATS.filter(c=>c[0]!=="hst").map(c=>`<option value="${c[0]}" ${r&&r.cat===c[0]?"selected":""}>${c[1]}</option>`).join("")}</select></div>
@@ -8255,6 +8289,7 @@ function staffEditModal(id){
       o.unit = $("#sf-unit").value.trim();
       o.card = $("#sf-card").value.trim();
       o.cat  = $("#sf-cat").value || "";
+      o.list = $("#sf-list").value || "perm";
       o.born = $("#sf-born").value || "";
       o.phone = fixPhone($("#sf-phone").value);
       if(med){ o.disab = $("#sf-disab").value.trim(); o.vlk = $("#sf-vlk").value.trim();
@@ -8328,6 +8363,32 @@ function staffExport(list){
   toast("Файл сформовано");
 }
 
+/* форма для Центру первинної медичної допомоги МВС:
+   Додаток 1 — постійний склад, Додаток 2 — курсанти (перемінний склад).
+   Шапка й порядок граф — як у надісланому зразку. */
+function staffFormExport(list){
+  const wb = XLSX.utils.book_new();
+  SLIST.forEach(([key, name, form])=>{
+    const rows = list.filter(r => slOf(r) === key)
+      .sort((a,b)=>String(a.name).localeCompare(String(b.name),"uk"));
+    if(!rows.length) return;
+    const title = key === "var"
+      ? "Додаток 2. Список перемінного особового складу (курсантів)  Київського інституту НГУ. Форма №2"
+      : "Додаток 1. Список постійного особового складу Київського інституту НГУ. Форма №1";
+    const a = [[title], [],
+      ["№ з/п","№ амб. карти","Прізвище, ім'я, по батькові","Дата народження","Звання"," Cлужбовий телефон"]];
+    rows.forEach((r,i)=>a.push([i+1, r.card||"", r.name, r.born?dstr(r.born):"",
+      r.rank0 || r.rank || "", r.phone||""]));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), form.replace("№","N"));
+  });
+  if(!wb.SheetNames || !wb.SheetNames.length){
+    if(!(wb.sheets && wb.sheets.length)) return toast("У вибірці немає кого вивантажувати", true);
+  }
+  XLSX.writeFile(wb, "spysok-cp-mvs-" + ymd(today()) + ".xlsx");
+  log("Система", `Вивантажено список обслуговування ЦП МВС: ${list.length} осіб`);
+  toast("Файл сформовано");
+}
+
 /* вивантаження у той самий шаблон, що й вихідний файл */
 function dzExport(list){
   const med = canStaffMed();
@@ -8365,12 +8426,23 @@ function staffImportModal(){
       <b>ПІБ</b> обов'язково, далі — звання, підрозділ, № амбулаторної картки, дата народження,
       телефон, запланована та фактична дати проходження, примітка, інвалідність, ЕКОПФО.
       Назви граф можуть бути в будь-якому порядку.</p>
-    <div class="field"><label>Як поєднати з тим, що вже є</label>
-      <select id="si-mode">
-        <option value="merge">оновити наявних і додати нових (за ПІБ)</option>
-        <option value="add">додати лише тих, кого ще немає</option>
-        <option value="replace">замінити картотеку повністю</option>
-      </select></div>
+    <div class="grid g2" style="margin-bottom:10px">
+      <div class="field"><label>Як поєднати з тим, що вже є</label>
+        <select id="si-mode">
+          <option value="merge">оновити наявних і додати нових (за ПІБ)</option>
+          <option value="add">додати лише тих, кого ще немає</option>
+          <option value="replace">замінити цей список повністю</option>
+        </select></div>
+      <div class="field"><label>Який це список</label>
+        <select id="si-list">${SLIST.map(x=>`<option value="${x[0]}">${x[1]} · ${x[2]}</option>`).join("")}</select></div>
+      <div class="field"><label>Категорія обліку для всього файлу</label>
+        <select id="si-cat"><option value="">визначати за званням</option>
+          ${CATS.filter(c=>c[0]!=="hst").map(c=>`<option value="${c[0]}">${c[1]}</option>`).join("")}</select></div>
+      <div class="field"><label>Підрозділ для всього файлу</label>
+        <input type="text" id="si-unit" placeholder="якщо у файлі немає графи підрозділу"></div>
+    </div>
+    <p class="sub2" style="margin:-4px 0 10px">«Замінити повністю» стирає лише вибраний список —
+      другий лишається недоторканим.</p>
     <div class="row" style="margin:12px 0">
       <button type="button" class="btn primary" id="si-pick">Вибрати файл</button>
       <button type="button" class="btn" id="si-tpl">Завантажити шаблон</button>
@@ -8380,6 +8452,9 @@ function staffImportModal(){
     [{t:"Записати в картотеку", cls:"primary", f:apply},{t:"Скасувати", f:close}]);
 
   $("#si-mode").onchange = e => { mode = e.target.value; };
+  $("#si-list").onchange = ()=>{ if(parsed) redraw(); };
+  $("#si-cat").onchange  = ()=>{ if(parsed) redraw(); };
+  $("#si-unit").oninput  = ()=>{ if(parsed) redraw(); };
   $("#si-pick").onclick = ()=>$("#si-file").click();
   $("#si-file").onchange = e => { const f = e.target.files[0]; if(f) read(f); };
   $("#si-tpl").onclick = ()=>{
@@ -8428,7 +8503,14 @@ function staffImportModal(){
     return m;
   }
 
+  let lastAoa = null, lastName = "";
+  function redraw(){ if(lastAoa) parse(lastAoa, lastName); }
+
   function parse(aoa, fname){
+    lastAoa = aoa; lastName = fname;
+    const sl = (document.getElementById("si-list") ? document.getElementById("si-list").value : "perm") || "perm";
+    const forceCat = document.getElementById("si-cat") ? document.getElementById("si-cat").value : "";
+    const forceUnit = document.getElementById("si-unit") ? document.getElementById("si-unit").value.trim() : "";
     let hi = -1, map = null;
     for(let i=0;i<Math.min(aoa.length,20);i++){
       const m = mapCols(aoa[i]);
@@ -8450,8 +8532,9 @@ function staffImportModal(){
       const plan = fixDate(map.plan != null ? r[map.plan] : "");
       const fact = fixDate(map.fact != null ? r[map.fact] : "");
       const o = {
-        name, rank0: rk.raw, rank: rk.rank, cadet: rk.cadet,
-        unit: map.unit != null ? String(r[map.unit]||"").replace(/\s+/g," ").trim() : "",
+        name, rank0: rk.raw, rank: rk.rank, cadet: rk.cadet || forceCat === "cad",
+        list: sl, cat: forceCat || "",
+        unit: (map.unit != null ? String(r[map.unit]||"").replace(/\s+/g," ").trim() : "") || forceUnit,
         card: map.card != null ? String(r[map.card]||"").trim() : "",
         born: fixDate(map.born != null ? r[map.born] : ""),
         phone: fixPhone(map.phone != null ? r[map.phone] : ""),
@@ -8490,6 +8573,11 @@ function staffImportModal(){
           <div class="v">${Object.values(warn).reduce((s,x)=>s+x.length,0)}</div>
           <div class="n">розбіжностей у файлі</div></div>
       </div>
+      <p class="sub2" style="margin:-4px 0 10px">Записуємо як <b>${SL_NAME(sl)}</b> (${SL_FORM(sl)})${
+        forceCat?`, категорія обліку — <b>${CAT_NAME(forceCat)}</b> для всіх`:""}${
+        forceUnit?`, підрозділ — <b>${esc(forceUnit)}</b>`:""}.
+        ${rows.filter(o=>!o.card).length?`Без номера амбулаторної картки: <b>${rows.filter(o=>!o.card).length}</b> —
+          їх можна внести згодом у картці людини.`:""}</p>
       ${Object.values(warn).some(x=>x.length) ? `<div class="field"><label>Звіт про розбіжності</label>
         ${warn.dupName.length?`<p class="sub2" style="margin:3px 0">Повтори ПІБ у файлі (взято перший): ${warn.dupName.slice(0,6).map(esc).join(", ")}${warn.dupName.length>6?` та ще ${warn.dupName.length-6}`:""}</p>`:""}
         ${warn.dupCard.length?`<p class="sub2" style="margin:3px 0">Один номер картки у різних людей: ${warn.dupCard.slice(0,5).map(esc).join("; ")}${warn.dupCard.length>5?` та ще ${warn.dupCard.length-5}`:""}</p>`:""}
@@ -8515,11 +8603,13 @@ function staffImportModal(){
     if(!parsed || !parsed.length) return toast("Спершу виберіть файл", true);
     S.staff = S.staff || [];
     let add = 0, upd = 0;
+    const sl = parsed[0].list || "perm";
     if(mode === "replace"){
-      const before = S.staff.length;
-      S.staff = parsed.map(o => Object.assign({id:uid("sf"), at:Date.now(), by:ME.name}, o));
-      add = S.staff.length;
-      log("Система", `Картотеку особового складу замінено: було ${before}, стало ${add}`);
+      const before = S.staff.filter(x => slOf(x) === sl).length;
+      S.staff = S.staff.filter(x => slOf(x) !== sl)
+        .concat(parsed.map(o => Object.assign({id:uid("sf"), at:Date.now(), by:ME.name}, o)));
+      add = parsed.length;
+      log("Система", `Список «${SL_NAME(sl)}» замінено: було ${before}, стало ${add}`);
     }else{
       parsed.forEach(o=>{
         const ex = staffByName(o.name);
@@ -8533,7 +8623,7 @@ function staffImportModal(){
           add++;
         }
       });
-      log("Система", `Завантажено особовий склад: додано ${add}, оновлено ${upd}`);
+      log("Система", `Завантажено «${SL_NAME(sl)}»: додано ${add}, оновлено ${upd}`);
     }
     save(); close(); render();
     toast(`Картотека: +${add}${upd?`, оновлено ${upd}`:""}`);
