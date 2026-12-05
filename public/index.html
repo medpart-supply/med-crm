@@ -914,7 +914,7 @@ const LOCS = {
 const ORDER = ["apteka","senior","feldsher","doctors","post"];
 const STOCK = ["apteka","senior","feldsher","post"];   // де медикаменти реально зберігаються
 const SKEY = "medcrm:v1";
-const BUILD = "збірка 05.12.2026 · два списки обслуговування";
+const BUILD = "збірка 05.12.2026 · перенесення між списками";
 
 let S = null;          // стан
 let tab = "dash";      // активна вкладка
@@ -8018,7 +8018,9 @@ function viewStaff(){
   if(canStaffEdit()){
     act("Завантажити з Excel", ()=>staffImportModal());
     act("Додати людину", ()=>staffEditModal(null));
+    if(staffAll().length) act("Перенести між списками", ()=>staffMoveModal(lastSel));
   }
+  let lastSel = [];
   $("#view").innerHTML = `<div class="row" style="margin-bottom:14px"><div class="seg">
       <button data-s="card" class="${sub.staff==="card"?"on":""}">Картотека (${staffAll().length})</button>
       <button data-s="dz" class="${sub.staff==="dz"?"on":""}">Диспансеризація</button>
@@ -8042,6 +8044,7 @@ function viewStaff(){
         && (!flt.sCat || staffCat(r) === flt.sCat)
         && (!q || [r.name, r.rank0, r.rank, r.unit, r.card, r.phone].some(v => String(v||"").toLowerCase().includes(q))))
       .sort((a,b)=>String(a.name).localeCompare(String(b.name),"uk"));
+    lastSel = list;
     const units = [...new Set(staffAll().map(r=>r.unit).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"uk"));
     const med = canStaffMed();
     $("#sbody").innerHTML = `
@@ -8201,6 +8204,97 @@ function viewStaff(){
     $("#sbody").querySelectorAll("[data-dzv]").forEach(b=>b.onclick=()=>dzMarkModal(b.dataset.dzv));
     $("#dz-exp").onclick = ()=>dzExport(rows);
   }
+}
+
+/* --- групове виправлення: перенести людей в інший список ---
+   Якщо список під час завантаження вибрали не той, виправляти 561 картку
+   вручну немислимо. Тут можна перенести ціле завантаження одним рухом.
+   Партія визначається позначкою завантаження, а для давніших записів —
+   за часом додавання: усі, додані протягом однієї хвилини, це одне
+   завантаження. */
+function staffBatches(){
+  /* нові записи мають точну позначку завантаження — групуємо по ній */
+  const byImp = new Map();
+  staffAll().filter(r => r.imp).forEach(r=>{
+    if(!byImp.has(r.imp)) byImp.set(r.imp, {t:r.imp, n:0, ids:[]});
+    const g = byImp.get(r.imp); g.n++; g.ids.push(r.id);
+  });
+  /* давніші позначки не мають — збираємо за часом додавання, вікном у хвилину */
+  const cl = [];
+  staffAll().filter(r => !r.imp && r.at).sort((a,b)=>b.at - a.at).forEach(r=>{
+    const hit = cl.find(b => Math.abs(b.t - r.at) < 60000);
+    if(hit){ hit.n++; hit.ids.push(r.id); } else cl.push({t:r.at, n:1, ids:[r.id]});
+  });
+  return [...byImp.values(), ...cl].filter(b => b.n > 1)
+    .sort((a,b)=>b.t - a.t).slice(0, 6);
+}
+
+function staffMoveModal(sel){
+  if(!canStaffEdit()) return toast("Переносити може старша медсестра, пост або адміністратор", true);
+  const batches = staffBatches();
+  const units = [...new Set(staffAll().map(x=>x.unit).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"uk"));
+  const picked = () => {
+    const v = document.getElementById("mv-scope").value;
+    if(v === "sel") return (sel||[]).map(r=>r.id);
+    if(v === "all") return staffAll().map(r=>r.id);
+    const b = batches.find(x => String(x.t) === v);
+    return b ? b.ids.slice() : [];
+  };
+  const body = () => {
+    const ids = picked();
+    const rows = ids.map(staffBy).filter(Boolean);
+    const w = document.getElementById("mv-prev"); if(!w) return;
+    const byL = {perm:rows.filter(r=>slOf(r)==="perm").length, var:rows.filter(r=>slOf(r)==="var").length};
+    w.innerHTML = rows.length ? `
+      <p class="sub2" style="margin:8px 0 4px">Під зміну підпадає <b>${rows.length}</b> осіб:
+        постійний склад — ${byL.perm}, перемінний — ${byL.var}.</p>
+      <p class="sub2" style="margin:0">${rows.slice(0,8).map(r=>esc(r.name)).join(", ")}${rows.length>8?` та ще ${rows.length-8}`:""}</p>`
+      : `<p class="sub2" style="margin:8px 0 0">За цією умовою нікого немає.</p>`;
+  };
+  modal("Перенести людей між списками", `
+    <p class="sub2" style="margin-top:0">Виправляє групою те, що під час завантаження пішло не в той список
+      або не в ту категорію обліку. Самі люди та їхні призначення не змінюються.</p>
+    <div class="field"><label>Кого переносимо</label>
+      <select id="mv-scope">
+        ${batches.map(b=>`<option value="${b.t}">завантаження ${dtstr(b.t)} — ${b.n} осіб</option>`).join("")}
+        ${sel && sel.length ? `<option value="sel">поточна вибірка у картотеці — ${sel.length} осіб</option>` : ""}
+        <option value="all">усі в картотеці — ${staffAll().length} осіб</option>
+      </select></div>
+    <div class="grid g3" style="margin:12px 0">
+      <div class="field"><label>Список обслуговування</label>
+        <select id="mv-list"><option value="">не змінювати</option>
+          ${SLIST.map(x=>`<option value="${x[0]}">${x[1]} · ${x[2]}</option>`).join("")}</select></div>
+      <div class="field"><label>Категорія обліку</label>
+        <select id="mv-cat"><option value="">не змінювати</option>
+          <option value="auto">визначати за званням</option>
+          ${CATS.filter(c=>c[0]!=="hst").map(c=>`<option value="${c[0]}">${c[1]}</option>`).join("")}</select></div>
+      <div class="field"><label>Підрозділ</label>
+        <input type="text" id="mv-unit" list="mv-units" placeholder="не змінювати">
+        <datalist id="mv-units">${units.map(x=>`<option value="${esc(x)}"></option>`).join("")}</datalist></div>
+    </div>
+    <div id="mv-prev"></div>`,
+    [{t:"Перенести", cls:"primary", f:()=>{
+      const ids = picked();
+      if(!ids.length) return toast("Нікого не вибрано", true);
+      const nl = document.getElementById("mv-list").value;
+      const nc = document.getElementById("mv-cat").value;
+      const nu = document.getElementById("mv-unit").value.trim();
+      if(!nl && !nc && !nu) return toast("Виберіть, що саме змінити", true);
+      let n = 0;
+      ids.forEach(id=>{ const r = staffBy(id); if(!r) return;
+        if(nl){ r.list = nl; r.cadet = nl === "var" ? true : r.cadet; }
+        if(nc) r.cat = nc === "auto" ? "" : nc;
+        if(nu) r.unit = nu;
+        n++; });
+      const what = [nl?`список → ${SL_NAME(nl)}`:"", nc?`категорія → ${nc==="auto"?"за званням":CAT_NAME(nc)}`:"",
+        nu?`підрозділ → ${nu}`:""].filter(Boolean).join(", ");
+      log("Виправлення", `Перенесено ${n} осіб картотеки: ${what}`);
+      save(); close(); render();
+      toast(`Перенесено ${n} осіб`);
+    }},{t:"Скасувати", f:close}]);
+  document.getElementById("mv-scope").onchange = body;
+  document.getElementById("mv-list").onchange = body;
+  body();
 }
 
 /* --- картка людини --- */
@@ -8606,20 +8700,24 @@ function staffImportModal(){
     const sl = parsed[0].list || "perm";
     if(mode === "replace"){
       const before = S.staff.filter(x => slOf(x) === sl).length;
+      const stamp = Date.now();
       S.staff = S.staff.filter(x => slOf(x) !== sl)
-        .concat(parsed.map(o => Object.assign({id:uid("sf"), at:Date.now(), by:ME.name}, o)));
+        .concat(parsed.map(o => Object.assign({id:uid("sf"), at:stamp, imp:stamp, by:ME.name}, o)));
       add = parsed.length;
       log("Система", `Список «${SL_NAME(sl)}» замінено: було ${before}, стало ${add}`);
     }else{
+      const impStamp = Date.now();
       parsed.forEach(o=>{
         const ex = staffByName(o.name);
         if(ex){
           if(mode === "add") return;
           /* не затираємо заповнене порожнім */
           Object.keys(o).forEach(k=>{ if(o[k] !== "" && o[k] != null) ex[k] = o[k]; });
-          ex.by = ME.name; upd++;
+          /* позначку завантаження ставимо й оновленим: вони теж із цього файлу,
+             тож групове виправлення охопить усіх, кого файл торкнувся */
+          ex.imp = impStamp; ex.by = ME.name; upd++;
         }else{
-          S.staff.push(Object.assign({id:uid("sf"), at:Date.now(), by:ME.name}, o));
+          S.staff.push(Object.assign({id:uid("sf"), at:impStamp, imp:impStamp, by:ME.name}, o));
           add++;
         }
       });
