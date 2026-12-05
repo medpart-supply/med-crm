@@ -914,13 +914,14 @@ const LOCS = {
 const ORDER = ["apteka","senior","feldsher","doctors","post"];
 const STOCK = ["apteka","senior","feldsher","post"];   // де медикаменти реально зберігаються
 const SKEY = "medcrm:v1";
-const BUILD = "збірка 04.12.2026 · захист введеного";
+const BUILD = "збірка 05.12.2026 · особовий склад";
 
 let S = null;          // стан
 let tab = "dash";      // активна вкладка
-let sub = {apteka:"stock", req:"pending", units:"senior", feld:"stock", terms:"mine", jour:"temp", jourF:"out"};
+let sub = {apteka:"stock", req:"pending", units:"senior", feld:"stock", terms:"mine", jour:"temp", jourF:"out", staff:"card"};
 let flt = {stock:"", cat:"", unit:"", hist:"", histType:"all", month:"", monthKind:"", from:"", to:"", cat2:"all", aFrom:"", aTo:"", aKind:"cito", aNo:"", aw:"",
-  oSrc:"", oFrom:"", oTo:"", oKind:"all", oFind:""};
+  oSrc:"", oFrom:"", oTo:"", oKind:"all", oFind:"",
+  sq:"", sUnit:"", sCat:"", dzFrom:"", dzTo:"", dzUnit:"", dzSt:""};
 
 const uid = p => p + "-" + Math.random().toString(36).slice(2,8) + Date.now().toString(36).slice(-3);
 const today = () => { const d=new Date(); d.setHours(0,0,0,0); return d; };
@@ -945,7 +946,7 @@ const SHELF_COLOR = {expired:"#9E2430", critical:"#C4543F", soon:"#B08A1E", ok:"
 
 /* ---------- сховище ---------- */
 function blank(){
-  return {items:[], batches:[], requests:[], log:[], rx:[], assets:[], tasks:[], taskLog:[], temp:[], issues:[], receipts:[], awards:[], writeoffs:[], transfers:[], counts:[], contractors:{}, codes:{}, users:[],
+  return {items:[], batches:[], requests:[], log:[], rx:[], assets:[], tasks:[], taskLog:[], temp:[], issues:[], receipts:[], awards:[], writeoffs:[], transfers:[], counts:[], staff:[], contractors:{}, codes:{}, users:[],
     org:{name:"", addr:"", edrpou:"", lic:""}, role:"apteka", inv:0, req:0, rxNo:0, citoNo:0, trNo:0};
 }
 async function load(){
@@ -1078,7 +1079,7 @@ function snapshot(){
   delete c.role;
   return JSON.stringify(c);
 }
-const MERGE_ARRAYS = ["items","batches","requests","rx","assets","tasks","taskLog","temp","issues","receipts","awards","writeoffs","transfers","counts","users","log"];
+const MERGE_ARRAYS = ["items","batches","requests","rx","assets","tasks","taskLog","temp","issues","receipts","awards","writeoffs","transfers","counts","staff","users","log"];
 const byId = arr => { const m = new Map(); (arr||[]).forEach(x=>{ if(x && x.id) m.set(x.id, x); }); return m; };
 
 /* Тристороннє злиття: що було в базі (base), що зробив я (mine),
@@ -1805,6 +1806,7 @@ const TABS = [
   {id:"terms",  n:"Терміни виконання"},
   {id:"jour",   n:"Журнали"},
   {id:"awards", n:"Нагороди"},
+  {id:"staff",  n:"Особовий склад"},
   {id:"hist",   n:"Історія"}
 ];
 const TITLES = {
@@ -1813,6 +1815,7 @@ const TITLES = {
   units:["Філії","Медикаменти на руках у підрозділів: кількість, партії та терміни придатності"],
   jour:["Журнали","Книги обліку медичної частини"],
   awards:["Нагороди","Подяки, грамоти та відзнаки особового складу"],
+  staff:["Особовий склад","Картотека особового складу та журнал диспансеризації"],
   terms:["Терміни виконання","Періодичні донесення та звіти: періодичність, підстава, стан виконання"],
   req:["Запити","Заявки та рецепти підрозділів, історія їх виконання"],
   hist:["Історія","Повний журнал маніпуляцій у системі"]
@@ -1832,7 +1835,7 @@ function render(){
   document.getElementById("app").hidden = false;
 
   // навігація: журнал операцій доступний лише адміністратору
-  const tabs = TABS.filter(t => t.id !== "hist" || ME.admin);
+  const tabs = TABS.filter(t => (t.id !== "hist" || ME.admin) && (t.id !== "staff" || canStaff()));
   if(!tabs.some(t => t.id === tab)) tab = "dash";
   const inbox = pendingFor(S.role).length;
   $("#nav").innerHTML = tabs.map((t,i)=>
@@ -1870,7 +1873,7 @@ function render(){
   $("#actions").innerHTML = "";
   $("#view").innerHTML = "";
 
-  ({dash:viewDash, apteka:viewApteka, units:viewUnits, req:viewReq, terms:viewTerms, jour:viewJour, awards:viewAwards, hist:viewHist})[tab]();
+  ({dash:viewDash, apteka:viewApteka, units:viewUnits, req:viewReq, terms:viewTerms, jour:viewJour, awards:viewAwards, staff:viewStaff, hist:viewHist})[tab]();
   save();
 }
 
@@ -1902,6 +1905,29 @@ function viewDash(){
     </div>`);
 
   termsStrip(v);
+
+  /* диспансеризація: хто прострочив планову дату — лише для тих, хто веде картотеку */
+  if(canStaff() && staffAll().length){
+    const nowD = today();
+    const owed = staffAll().filter(r => r.plan && !r.fact && dparse(r.plan) < nowD
+      && !["out","szch"].includes(r.status));
+    const noPlan = staffAll().filter(r => !r.plan && !r.fact && !["out","szch"].includes(r.status));
+    const okN = staffAll().filter(r => ["ok","vlk"].includes(r.status)).length;
+    if(owed.length || noPlan.length) v.insertAdjacentHTML("beforeend",
+      `<div class="card" style="margin-top:14px"><header><h3>Диспансеризація</h3><span class="spacer"></span>
+        <span class="eyebrow">пройшли ${okN} із ${staffAll().length} · ${Math.round(okN/staffAll().length*100)}%</span>
+        <button class="btn sm" id="d-dz">Журнал</button></header>
+      <div class="grid g3" style="padding:14px">
+        <div class="stat ${owed.length?"crit":"ok"}"><div class="eyebrow">Прострочили план</div>
+          <div class="v">${owed.length}</div><div class="n">${owed.slice(0,3).map(r=>esc(r.name.split(" ")[0])).join(", ")}${owed.length>3?" та інші":""}</div></div>
+        <div class="stat ${noPlan.length?"warn":""}"><div class="eyebrow">Без планової дати</div>
+          <div class="v">${noPlan.length}</div><div class="n">дату ще не призначено</div></div>
+        <div class="stat ok"><div class="eyebrow">Пройшли</div><div class="v">${okN}</div>
+          <div class="n">за наявними відмітками</div></div>
+      </div></div>`);
+    const dzb = document.getElementById("d-dz");
+    if(dzb) dzb.onclick = ()=>{ tab = "staff"; sub.staff = "dz"; render(); window.scrollTo(0,0); };
+  }
 
   v.insertAdjacentHTML("beforeend", `<div class="split" style="margin-top:14px">
     <div id="d-exp"></div><div id="d-side"></div></div>`);
@@ -6246,7 +6272,11 @@ function newRxModal(cito){
     ${cito ? `<div class="auth-err" style="background:var(--crit-soft);border-color:#E0B6BA;color:var(--crit);margin-bottom:14px">
       <b>Cito!</b> Препарат видається негайно зі складу аптеки, поза чергою і без обходу постів. Залишки поста та старшої медсестри не зачіпаються.</div>`:""}
     <div class="grid g3" style="margin-bottom:14px">
-      <div class="field"><label>ПІБ пацієнта</label><input type="text" id="rx-pat" placeholder="Шевченко І. М."></div>
+      <div class="field" style="grid-column:1/-1"><label>ПІБ пацієнта${
+        canStaff() && staffAll().length ? ` <span class="eyebrow" style="margin-left:6px">картотека: ${staffAll().length}</span>` : ""}</label>
+        <input type="text" id="rx-pat" placeholder="${canStaff() && staffAll().length
+          ? "почніть набирати прізвище — решта підставиться з картотеки" : "Шевченко І. М."}" autocomplete="off">
+        <div id="rx-pathits"></div></div>
       <div class="field"><label>Звання</label>
         <input type="text" id="rx-rank" list="rx-ranks" placeholder="курсант">
         <datalist id="rx-ranks">${RANKS.map(x=>`<option value="${esc(x)}"></option>`).join("")}</datalist></div>
@@ -6484,6 +6514,45 @@ function newRxModal(cito){
     $("#rx-lines").querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{lines.splice(+b.dataset.del,1);draw()});
   };
   draw();
+  /* підказки з картотеки: вибрав людину — звання, підрозділ, вік і категорія
+     підставились самі; вписане вручну лишається дозволеним */
+  let staffPick = null;
+  if(canStaff() && staffAll().length){
+    const pat = document.getElementById("rx-pat"), box = document.getElementById("rx-pathits");
+    const fill = r => {
+      staffPick = r.id;
+      pat.value = r.name;
+      const rk = document.getElementById("rx-rank");
+      if(rk) rk.value = r.rank0 || r.rank || "";
+      const gr = document.getElementById("rx-group");
+      if(gr) gr.value = r.unit || "";
+      const ag = document.getElementById("rx-age"), a = ageOf(r.born);
+      if(ag && a != null) ag.value = a;
+      const ct = document.getElementById("rx-cat");
+      if(ct) ct.value = staffCat(r) || "";
+      box.innerHTML = `<p class="sub2" style="margin:4px 0 0">З картотеки: ${esc(staffLine(r)||"—")}${
+        r.disab && canStaffMed() ? ` · <b style="color:var(--warn)">${esc(r.disab)}</b>` : ""}</p>`;
+      toast("Підставлено: " + r.name);
+    };
+    const hits = ()=>{
+      const q = pat.value.trim().toLowerCase();
+      staffPick = null;
+      if(q.length < 2){ box.innerHTML = ""; return; }
+      const found = staffAll().filter(r => String(r.name).toLowerCase().includes(q)
+          || String(r.card||"").toLowerCase().includes(q))
+        .sort((a,b)=>String(a.name).localeCompare(String(b.name),"uk")).slice(0, 8);
+      const exact = staffByName(pat.value);
+      if(exact){ box.innerHTML = `<p class="sub2" style="margin:4px 0 0">З картотеки: ${esc(staffLine(exact)||"—")}</p>`;
+        staffPick = exact.id; return; }
+      box.innerHTML = found.length
+        ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">${found.map(r=>
+            `<button type="button" class="btn sm" data-sp="${r.id}">${esc(r.name)}
+              <span class="sub2">${esc([r.rank0||r.rank, r.unit].filter(Boolean).join(" · "))}</span></button>`).join("")}</div>`
+        : `<p class="sub2" style="margin:4px 0 0">У картотеці такого немає — дані можна вписати вручну.</p>`;
+      box.querySelectorAll("[data-sp]").forEach(b=>b.onclick=()=>fill(staffBy(b.dataset.sp)));
+    };
+    pat.addEventListener("input", hits);
+  }
   document.getElementById("rx-qu").onchange = e => {
     qmode = e.target.value;
     const el = document.getElementById("rx-q");
@@ -6528,7 +6597,8 @@ function newRxModal(cito){
     /* рецепти Cito мають власну нумерацію — вона продовжує паперовий журнал */
     const no = cito ? String(++S.citoNo) : "Р-" + String(++S.rxNo).padStart(4, "0");
     const r = {id:uid("x"), no, docLoc:S.role, doctor:ME.name,
-      patient:pat, age:parseInt(document.getElementById("rx-age").value,10) || null,
+      patient:pat, staffId:(typeof staffPick !== "undefined" && staffPick) || null,
+      age:parseInt(document.getElementById("rx-age").value,10) || null,
       cat:document.getElementById("rx-cat").value,
       rank:document.getElementById("rx-rank").value.trim(),
       group:document.getElementById("rx-group").value.trim(), cito:!!cito, dx, dxNote:document.getElementById("rx-dxnote").value.trim(),
@@ -7826,6 +7896,652 @@ function viewHist(){
       </tbody></table></div>` : `<div class="empty"><strong>Записів не знайдено</strong>Змініть тип операції або пошуковий запит.</div>`}
     </div>`;
   }
+}
+
+
+/* =========== ОСОБОВИЙ СКЛАД І ДИСПАНСЕРИЗАЦІЯ ===========
+   Картотека особового складу: звання, підрозділ, № амбулаторної картки,
+   дата народження, телефон, план і факт проходження диспансеризації.
+   Звідси ж підставляються дані пацієнта у призначення й рецепти. */
+
+const DZ = [["ok","Пройшов"],["vlk","Пройшов ВЛК"],["more","Допроходить"],["no","Не пройшов"],
+  ["trip","Відрядження"],["leave","Відпустка"],["decree","Декрет"],["hosp","Стац. лікування"],
+  ["szch","СЗЧ"],["out","Вибув / звільняється"],["unk","Невідомо"]];
+const DZ_NAME = k => (DZ.find(x=>x[0]===k)||[,"Не планувався"])[1];
+const DZ_TAG  = {ok:"ok", vlk:"ok", more:"warn", no:"crit", trip:"", leave:"", decree:"",
+  hosp:"warn", szch:"crit", out:"", unk:"warn"};
+
+/* картотеку бачать ті, хто виписує і веде облік; аптека й фельдшер — ні */
+const canStaff = () => ME && (ME.admin || ["senior","post"].includes(S.role)
+  || LOCS[S.role].kind === "prescriber");
+/* інвалідність і ЕКОПФО — вужче коло */
+const canStaffMed = () => ME && (ME.admin || S.role === "senior" || LOCS[S.role].kind === "prescriber");
+const canStaffEdit = () => ME && (ME.admin || ["senior","post"].includes(S.role));
+
+/* --- приведення до ладу того, що приходить з таблиці --- */
+const RANK_FIX = [
+  [/бриг/i,"бригадний генерал"], [/гол.*майстер.*серж/i,"головний майстер-сержант"],
+  [/ст.*майстер.*серж/i,"старший майстер-сержант"], [/майстер.?серж/i,"майстер-сержант"],
+  [/штаб.?серж|^шт\.\s*серж/i,"штаб-сержант"], [/гол.*серж/i,"головний сержант"],
+  [/мол.*серж|мол\.?\s*с-нт/i,"молодший сержант"], [/ст\.?\s*(серж|с-нт)/i,"старший сержант"],
+  [/серж/i,"сержант"],
+  [/мол.*лейт|мол\.?\s*л-нт/i,"молодший лейтенант"], [/ст\.?\s*(лейт|л-нт)/i,"старший лейтенант"],
+  [/лейт|л-нт/i,"лейтенант"], [/капітан/i,"капітан"], [/майор/i,"майор"],
+  [/підполковник|п\/п-?к/i,"підполковник"], [/полковник/i,"полковник"],
+  [/ст\.?\s*солд|старший\s*солд/i,"старший солдат"], [/солдат/i,"солдат"],
+  [/рекрут/i,"рекрут"], [/^курсант/i,"курсант"],
+  [/службовець|працівник|цивільн/i,"працівник ЗСУ / НГУ"], [/професор|доцент/i,"працівник ЗСУ / НГУ"]
+];
+/* «мол. с-нт курсант» → звання «молодший сержант», категорія «курсанти» */
+function fixRank(raw){
+  const s = String(raw||"").replace(/\s+/g," ").trim();
+  if(!s) return {rank:"", cadet:false, raw:s};
+  const cadet = /курсант/i.test(s);
+  const base = cadet ? s.replace(/курсант/ig,"").trim() : s;
+  const hit = RANK_FIX.find(([re])=>re.test(base || s));
+  return {rank: hit ? hit[1] : (cadet ? "курсант" : s), cadet, raw:s};
+}
+/* 098-901-64-46 та 0989016446 → 098 901 64 46 */
+function fixPhone(raw){
+  const d = String(raw||"").replace(/\D/g,"").replace(/^38/,"");
+  if(d.length !== 10) return String(raw||"").trim();
+  return d.slice(0,3) + " " + d.slice(3,6) + " " + d.slice(6,8) + " " + d.slice(8);
+}
+/* дати приходять і як справжні дати, і як текст «2026.11.20» чи «20.11.2026» */
+function fixDate(v){
+  if(!v) return "";
+  if(v && typeof v.getTime === "function" && !isNaN(v.getTime())) return ymd(v);
+  const s = String(v).trim();
+  let m = /^(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})/.exec(s);
+  if(m) return `${m[1]}-${pad2(+m[2])}-${pad2(+m[3])}`;
+  m = /^(\d{1,2})[.\-\/](\d{1,2})[.\-\/](\d{4})/.exec(s);
+  if(m) return `${m[3]}-${pad2(+m[2])}-${pad2(+m[1])}`;
+  return "";
+}
+/* «Пройшов», «пройшов ВЛК», «відрядження по 16.12.2026» → стан зі списку */
+function dzStatus(note){
+  const s = String(note||"").toLowerCase().trim();
+  if(!s) return "";
+  if(/влк/.test(s)) return "vlk";
+  if(/не\s*прой/.test(s)) return "no";
+  if(/допрох/.test(s)) return "more";
+  if(/прой/.test(s)) return "ok";
+  if(/відрядж/.test(s)) return "trip";
+  if(/відпуст/.test(s)) return "leave";
+  if(/декрет/.test(s)) return "decree";
+  if(/стац|лікуван|шпитал|госпіт/.test(s)) return "hosp";
+  if(/сзч/.test(s)) return "szch";
+  if(/вибув|звільн/.test(s)) return "out";
+  if(/невідом/.test(s)) return "unk";
+  return "";
+}
+const staffAll = () => S.staff || [];
+const staffBy = id => staffAll().find(x => x.id === id);
+/* нормалізоване ПІБ для пошуку й зіставлення */
+const nameKey = s => String(s||"").toLowerCase().replace(/[’']/g,"'").replace(/\s+/g," ").trim();
+const staffByName = n => staffAll().find(x => nameKey(x.name) === nameKey(n));
+const staffCat = r => r.cat || (r.cadet ? "cad" : guessCat(r.rank||""));
+const staffLine = r => [r.rank0 || r.rank, r.unit, r.card ? "карта " + r.card : ""].filter(Boolean).join(" · ");
+const ageOf = b => { const d = dparse(b); if(!d) return null;
+  const t = today(); let a = t.getFullYear() - d.getFullYear();
+  if(t.getMonth() < d.getMonth() || (t.getMonth() === d.getMonth() && t.getDate() < d.getDate())) a--;
+  return a >= 0 && a < 120 ? a : null; };
+/* призначення й рецепти цієї людини */
+function staffRx(r){
+  const key = nameKey(r.name);
+  return (S.rx||[]).filter(x => x.staffId === r.id || nameKey(x.patient) === key)
+    .sort((a,b)=>(b.created||0)-(a.created||0));
+}
+
+/* =========== ВКЛАДКА: ОСОБОВИЙ СКЛАД =========== */
+function viewStaff(){
+  if(!canStaff()){ $("#view").innerHTML = `<div class="card"><div class="empty">
+    <strong>Картотека особового складу недоступна</strong>Її ведуть старша медсестра, пост і лікарі.</div></div>`; return; }
+  if(!["card","dz"].includes(sub.staff)) sub.staff = "card";
+  if(canStaffEdit()){
+    act("Завантажити з Excel", ()=>staffImportModal());
+    act("Додати людину", ()=>staffEditModal(null));
+  }
+  $("#view").innerHTML = `<div class="row" style="margin-bottom:14px"><div class="seg">
+      <button data-s="card" class="${sub.staff==="card"?"on":""}">Картотека (${staffAll().length})</button>
+      <button data-s="dz" class="${sub.staff==="dz"?"on":""}">Диспансеризація</button>
+    </div></div><div id="sbody"></div>`;
+  $("#view").querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>{ sub.staff = b.dataset.s; render(); });
+  if(!staffAll().length){
+    $("#sbody").innerHTML = `<div class="card"><div class="empty">
+      <strong>Картотека порожня</strong>${canStaffEdit()
+        ? "Завантажте список особового складу з Excel — підійде ваш файл диспансеризації."
+        : "Список завантажує старша медсестра або пост."}</div></div>`;
+    return;
+  }
+  if(sub.staff === "card") drawStaffList(); else drawDz();
+
+  /* --- картотека --- */
+  function drawStaffList(){
+    const q = (flt.sq||"").trim().toLowerCase();
+    const list = staffAll().filter(r =>
+        (!flt.sUnit || r.unit === flt.sUnit)
+        && (!flt.sCat || staffCat(r) === flt.sCat)
+        && (!q || [r.name, r.rank0, r.rank, r.unit, r.card, r.phone].some(v => String(v||"").toLowerCase().includes(q))))
+      .sort((a,b)=>String(a.name).localeCompare(String(b.name),"uk"));
+    const units = [...new Set(staffAll().map(r=>r.unit).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"uk"));
+    const med = canStaffMed();
+    $("#sbody").innerHTML = `
+      <div class="row" style="margin-bottom:14px">
+        <div class="field" style="flex:1;min-width:220px"><label>Пошук</label>
+          <input type="text" id="s-q" value="${esc(flt.sq||"")}" placeholder="ПІБ, підрозділ, № картки, телефон"></div>
+        <div class="field" style="width:190px"><label>Підрозділ</label>
+          <select id="s-unit"><option value="">усі (${units.length})</option>
+            ${units.map(u=>`<option value="${esc(u)}" ${flt.sUnit===u?"selected":""}>${esc(u)}</option>`).join("")}</select></div>
+        <div class="field" style="width:200px"><label>Категорія обліку</label>
+          <select id="s-cat"><option value="">усі</option>
+            ${CATS.filter(c=>c[0]!=="hst").map(c=>`<option value="${c[0]}" ${flt.sCat===c[0]?"selected":""}>${c[1]}</option>`).join("")}</select></div>
+        <button class="btn" id="s-exp" style="height:37px">Вивантажити в Excel</button>
+      </div>
+      <div class="card"><header><h3>Картотека особового складу</h3><span class="spacer"></span>
+          <span class="eyebrow">${list.length} із ${staffAll().length}</span></header>
+        ${list.length ? `<div class="tw"><table><thead><tr><th>ПІБ</th><th>Звання</th><th>Підрозділ</th>
+          <th>№ картки</th><th class="num">Вік</th><th>Телефон</th><th>Диспансеризація</th>
+          ${med?`<th>Особливі відмітки</th>`:""}<th></th></tr></thead><tbody>
+          ${list.map(r=>{const a = ageOf(r.born), n = staffRx(r).length; return `<tr>
+            <td class="name">${esc(r.name)}${n?`<div class="sub2">${n} ${n===1?"призначення":"призначень"}</div>`:""}</td>
+            <td class="sub2">${esc(r.rank0 || r.rank || "—")}${r.cadet?`<div class="sub2">курсант</div>`:""}</td>
+            <td>${esc(r.unit||"—")}</td>
+            <td class="mono sub2">${esc(r.card||"—")}</td>
+            <td class="num sub2">${a!=null?a:"—"}</td>
+            <td class="mono sub2">${esc(r.phone||"—")}</td>
+            <td>${r.status||r.fact ? `<span class="tag ${DZ_TAG[r.status]||""}"><span class="dot"></span>${DZ_NAME(r.status)}</span>
+              ${r.fact?`<div class="sub2 mono">${dstr(r.fact)}</div>`:""}` : `<span class="sub2">не планувався</span>`}</td>
+            ${med?`<td class="sub2">${[r.disab, r.vlk?"ЕКОПФО":""].filter(Boolean).map(esc).join(" · ")||"—"}</td>`:""}
+            <td style="text-align:right"><button class="btn sm" data-sv="${r.id}">Картка</button></td></tr>`}).join("")}
+        </tbody></table></div>` : `<div class="empty"><strong>Нікого не знайдено</strong>Змініть умови пошуку.</div>`}
+      </div>`;
+    const qi = $("#s-q");
+    qi.oninput = e => { flt.sq = e.target.value; const p = e.target.selectionStart; render();
+      const f = $("#s-q"); if(f){ f.focus(); f.setSelectionRange(p,p); } };
+    $("#s-unit").onchange = e => { flt.sUnit = e.target.value; render(); };
+    $("#s-cat").onchange  = e => { flt.sCat = e.target.value; render(); };
+    $("#sbody").querySelectorAll("[data-sv]").forEach(b=>b.onclick=()=>staffCardModal(b.dataset.sv));
+    $("#s-exp").onclick = ()=>staffExport(list);
+  }
+
+  /* --- диспансеризація --- */
+  function drawDz(){
+    const now = today();
+    if(!flt.dzFrom) flt.dzFrom = ymd(new Date(now.getFullYear(), 0, 1));
+    if(!flt.dzTo)   flt.dzTo   = ymd(new Date(now.getFullYear(), 11, 31));
+    const from = dparse(flt.dzFrom), to = dparse(flt.dzTo);
+    const inP = d => { const x = dparse(d); return x && (!from || x >= from) && (!to || x <= to); };
+    const base = staffAll().filter(r => !["out","szch"].includes(r.status));
+    const rows = staffAll().filter(r =>
+      (!flt.dzUnit || r.unit === flt.dzUnit)
+      && (flt.dzSt === "" || flt.dzSt == null ? true : flt.dzSt === "none" ? !r.status : r.status === flt.dzSt));
+    const inPeriod = staffAll().filter(r => inP(r.fact) || inP(r.plan));
+    const done = staffAll().filter(r => ["ok","vlk"].includes(r.status) && inP(r.fact));
+    const late = staffAll().filter(r => r.plan && r.fact && dparse(r.fact) > dparse(r.plan));
+    const owed = staffAll().filter(r => r.plan && !r.fact && dparse(r.plan) < now);
+    const noPlan = staffAll().filter(r => !r.plan && !r.fact && !["out","szch"].includes(r.status));
+    const byU = new Map();
+    staffAll().forEach(r=>{ const u = r.unit || "без підрозділу";
+      if(!byU.has(u)) byU.set(u, {u, all:0, ok:0, no:0, none:0});
+      const o = byU.get(u); o.all++;
+      if(["ok","vlk"].includes(r.status)) o.ok++;
+      else if(r.status) o.no++; else o.none++; });
+    const units = [...byU.values()].sort((a,b)=>(a.ok/a.all) - (b.ok/b.all) || b.all - a.all);
+    const pct = (a,b) => b ? Math.round(a/b*100) : 0;
+    const allUnits = [...new Set(staffAll().map(r=>r.unit).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"uk"));
+
+    $("#sbody").innerHTML = `
+      <div class="row" style="margin-bottom:14px">
+        <div class="field" style="width:150px"><label>Період від</label>
+          <input type="date" id="dz-from" value="${esc(flt.dzFrom)}"></div>
+        <div class="field" style="width:150px"><label>до</label>
+          <input type="date" id="dz-to" value="${esc(flt.dzTo)}"></div>
+        <div class="field" style="width:190px"><label>Підрозділ</label>
+          <select id="dz-unit"><option value="">усі</option>
+            ${allUnits.map(u=>`<option value="${esc(u)}" ${flt.dzUnit===u?"selected":""}>${esc(u)}</option>`).join("")}</select></div>
+        <div class="field" style="width:200px"><label>Стан</label>
+          <select id="dz-st"><option value="">усі</option>
+            <option value="none" ${flt.dzSt==="none"?"selected":""}>не планувався</option>
+            ${DZ.map(d=>`<option value="${d[0]}" ${flt.dzSt===d[0]?"selected":""}>${d[1]}</option>`).join("")}</select></div>
+        <button class="btn" id="dz-exp" style="height:37px">Вивантажити в Excel</button>
+      </div>
+      <div class="grid g4" style="margin-bottom:14px">
+        <div class="stat ok"><div class="eyebrow">Пройшли</div><div class="v">${done.length}</div>
+          <div class="n">${pct(done.length, base.length)}% від ${base.length} осіб</div></div>
+        <div class="stat ${owed.length?"crit":""}"><div class="eyebrow">Прострочено</div><div class="v">${owed.length}</div>
+          <div class="n">планова дата минула</div></div>
+        <div class="stat ${noPlan.length?"warn":""}"><div class="eyebrow">Без плану</div><div class="v">${noPlan.length}</div>
+          <div class="n">дату не призначено</div></div>
+        <div class="stat"><div class="eyebrow">Пройшли пізніше плану</div><div class="v">${late.length}</div>
+          <div class="n">із ${inPeriod.length} у періоді</div></div>
+      </div>
+
+      ${owed.length ? `<div class="card" style="margin-bottom:14px">
+        <header><h3>Прострочили планову дату</h3><span class="spacer"></span>
+          <span class="eyebrow">${owed.length}</span></header>
+        <div class="tw" style="max-height:260px"><table><thead><tr><th>ПІБ</th><th>Звання</th><th>Підрозділ</th>
+          <th>План</th><th class="num">Днів</th><th>Телефон</th><th>Примітка</th></tr></thead><tbody>
+          ${owed.sort((a,b)=>dparse(a.plan)-dparse(b.plan)).map(r=>`<tr>
+            <td class="name">${esc(r.name)}</td><td class="sub2">${esc(r.rank0||r.rank||"—")}</td>
+            <td>${esc(r.unit||"—")}</td><td class="mono">${dstr(r.plan)}</td>
+            <td class="num" style="color:var(--crit);font-weight:600">${Math.round((now - dparse(r.plan))/86400000)}</td>
+            <td class="mono sub2">${esc(r.phone||"—")}</td>
+            <td class="sub2">${esc(r.note||"—")}</td></tr>`).join("")}
+        </tbody></table></div></div>`:""}
+
+      <div class="card" style="margin-bottom:14px"><header><h3>За підрозділами</h3><span class="spacer"></span>
+          <span class="eyebrow">${units.length}</span></header>
+        <div class="tw" style="max-height:320px"><table><thead><tr><th>Підрозділ</th><th class="num">Усього</th>
+          <th class="num">Пройшли</th><th class="num">Інший стан</th><th class="num">Не планувались</th>
+          <th class="num">Охоплення</th></tr></thead><tbody>
+          ${units.map(o=>`<tr><td class="name">${esc(o.u)}</td><td class="num">${o.all}</td>
+            <td class="num" style="color:var(--ok);font-weight:600">${o.ok}</td>
+            <td class="num sub2">${o.no||"—"}</td><td class="num sub2">${o.none||"—"}</td>
+            <td class="num" style="font-weight:600;color:${pct(o.ok,o.all)>=90?"var(--ok)":pct(o.ok,o.all)>=50?"var(--warn)":"var(--crit)"}">${pct(o.ok,o.all)}%</td></tr>`).join("")}
+          <tr style="border-top:2px solid var(--line)"><td style="font-weight:600">Разом</td>
+            <td class="num" style="font-weight:600">${staffAll().length}</td>
+            <td class="num" style="font-weight:700">${staffAll().filter(r=>["ok","vlk"].includes(r.status)).length}</td>
+            <td class="num">${staffAll().filter(r=>r.status&&!["ok","vlk"].includes(r.status)).length}</td>
+            <td class="num">${staffAll().filter(r=>!r.status).length}</td>
+            <td class="num" style="font-weight:700">${pct(staffAll().filter(r=>["ok","vlk"].includes(r.status)).length, staffAll().length)}%</td></tr>
+        </tbody></table></div></div>
+
+      <div class="card"><header><h3>Журнал диспансеризації</h3><span class="spacer"></span>
+          <span class="eyebrow">${rows.length}</span></header>
+        ${rows.length ? `<div class="tw"><table><thead><tr><th>№</th><th>Звання</th><th>ПІБ</th><th>Підрозділ</th>
+          <th>№ картки</th><th>План</th><th>Факт</th><th>Стан</th><th>Примітка</th>
+          ${canStaffEdit()?`<th></th>`:""}</tr></thead><tbody>
+          ${rows.sort((a,b)=>String(a.name).localeCompare(String(b.name),"uk")).map((r,i)=>`<tr>
+            <td class="sub2">${i+1}</td><td class="sub2">${esc(r.rank0||r.rank||"—")}</td>
+            <td class="name">${esc(r.name)}</td><td>${esc(r.unit||"—")}</td>
+            <td class="mono sub2">${esc(r.card||"—")}</td>
+            <td class="mono sub2">${r.plan?dstr(r.plan):"—"}</td>
+            <td class="mono">${r.fact?dstr(r.fact):"—"}</td>
+            <td>${r.status?`<span class="tag ${DZ_TAG[r.status]||""}"><span class="dot"></span>${DZ_NAME(r.status)}</span>`:`<span class="sub2">—</span>`}</td>
+            <td class="sub2">${esc(r.note||"—")}</td>
+            ${canStaffEdit()?`<td style="text-align:right"><button class="btn sm" data-dzv="${r.id}">Відмітити</button></td>`:""}</tr>`).join("")}
+        </tbody></table></div>` : `<div class="empty"><strong>За цими умовами нікого немає</strong>Змініть фільтри.</div>`}
+      </div>`;
+    const onD = ()=>{ flt.dzFrom = $("#dz-from").value; flt.dzTo = $("#dz-to").value; render(); };
+    $("#dz-from").onchange = onD; $("#dz-to").onchange = onD;
+    $("#dz-unit").onchange = e => { flt.dzUnit = e.target.value; render(); };
+    $("#dz-st").onchange   = e => { flt.dzSt = e.target.value; render(); };
+    $("#sbody").querySelectorAll("[data-dzv]").forEach(b=>b.onclick=()=>dzMarkModal(b.dataset.dzv));
+    $("#dz-exp").onclick = ()=>dzExport(rows);
+  }
+}
+
+/* --- картка людини --- */
+function staffCardModal(id){
+  const r = staffBy(id); if(!r) return toast("Запис не знайдено", true);
+  const med = canStaffMed(), a = ageOf(r.born), rx = staffRx(r);
+  modal(`${esc(r.name)}`, `
+    <div class="grid g3" style="margin-bottom:12px">
+      <div class="stat acc"><div class="eyebrow">Звання</div><div class="v" style="font-size:19px">${esc(r.rank0||r.rank||"—")}</div>
+        <div class="n">${esc(CAT_NAME(staffCat(r)))}</div></div>
+      <div class="stat"><div class="eyebrow">Підрозділ</div><div class="v" style="font-size:19px">${esc(r.unit||"—")}</div>
+        <div class="n">${r.card?"амб. карта "+esc(r.card):"картки немає"}</div></div>
+      <div class="stat ${DZ_TAG[r.status]==="crit"?"crit":DZ_TAG[r.status]==="ok"?"ok":""}">
+        <div class="eyebrow">Диспансеризація</div><div class="v" style="font-size:19px">${DZ_NAME(r.status)}</div>
+        <div class="n">${r.fact?"факт "+dstr(r.fact):r.plan?"план "+dstr(r.plan):"не планувався"}</div></div>
+    </div>
+    <div class="tw" style="margin-bottom:12px"><table><tbody>
+      <tr><td class="sub2" style="width:40%">Дата народження</td><td>${r.born?dstr(r.born)+(a!=null?` · ${a} ${a%10===1&&a%100!==11?"рік":a%10>=2&&a%10<=4&&(a%100<12||a%100>14)?"роки":"років"}`:""):"—"}</td></tr>
+      <tr><td class="sub2">Телефон</td><td class="mono">${esc(r.phone||"—")}</td></tr>
+      <tr><td class="sub2">Примітка</td><td>${esc(r.note||"—")}</td></tr>
+      ${med?`<tr><td class="sub2">Інвалідність</td><td>${esc(r.disab||"—")}</td></tr>
+      <tr><td class="sub2">ЕКОПФО, підстава</td><td style="white-space:pre-wrap">${esc(r.vlk||"—")}</td></tr>
+      <tr><td class="sub2">Дата переогляду ЕКОПФО</td><td>${r.vlkDate?dstr(r.vlkDate):"—"}</td></tr>`:""}
+    </tbody></table></div>
+    <div class="field"><label>Призначення та рецепти ${rx.length?`— ${rx.length}`:""}</label>
+      ${rx.length ? `<div class="tw" style="max-height:220px"><table><thead><tr><th>Документ</th><th>Дата</th>
+        <th>Препарати</th><th>Стан</th></tr></thead><tbody>
+        ${rx.slice(0,40).map(x=>`<tr><td class="mono">${esc(x.no)}${x.cito?`<div class="sub2">Cito!</div>`:""}</td>
+          <td class="mono sub2">${dstr(x.created)}</td>
+          <td class="sub2">${x.lines.map(l=>esc(item(l.itemId)?item(l.itemId).name:"?")+" "+qty(l.want)).join("; ")}</td>
+          <td class="sub2">${esc(x.status)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="sub2" style="margin:0">Призначень на цю людину ще не виписували.</p>`}</div>`,
+    [...(canStaffEdit()?[{t:"Редагувати", cls:"primary", f:()=>staffEditModal(id)},
+      {t:"Відмітити диспансеризацію", f:()=>dzMarkModal(id)}]:[]),
+     {t:"Закрити", f:close}]);
+}
+
+/* --- додавання та редагування --- */
+function staffEditModal(id){
+  if(!canStaffEdit()) return toast("Картотеку ведуть старша медсестра, пост і адміністратор", true);
+  const r = id ? staffBy(id) : null;
+  if(id && !r) return toast("Запис не знайдено", true);
+  const units = [...new Set(staffAll().map(x=>x.unit).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"uk"));
+  const med = canStaffMed();
+  modal(r ? "Редагувати запис" : "Додати людину до картотеки", `
+    <div class="grid g2" style="margin-bottom:12px">
+      <div class="field" style="grid-column:1/-1"><label>ПІБ *</label>
+        <input type="text" id="sf-name" value="${esc(r?r.name:"")}" placeholder="Прізвище Ім'я Батькович"></div>
+      <div class="field"><label>Звання</label>
+        <input type="text" id="sf-rank" value="${esc(r?(r.rank0||r.rank):"")}" list="sf-ranks" placeholder="ст. лейтенант">
+        <datalist id="sf-ranks">${RANKS.map(x=>`<option value="${esc(x)}"></option>`).join("")}</datalist></div>
+      <div class="field"><label>Підрозділ</label>
+        <input type="text" id="sf-unit" value="${esc(r?r.unit:"")}" list="sf-units" placeholder="МЧ">
+        <datalist id="sf-units">${units.map(x=>`<option value="${esc(x)}"></option>`).join("")}</datalist></div>
+      <div class="field"><label>№ амбулаторної картки</label>
+        <input type="text" id="sf-card" value="${esc(r?r.card:"")}"></div>
+      <div class="field"><label>Категорія обліку</label>
+        <select id="sf-cat"><option value="">визначити за званням</option>
+          ${CATS.filter(c=>c[0]!=="hst").map(c=>`<option value="${c[0]}" ${r&&r.cat===c[0]?"selected":""}>${c[1]}</option>`).join("")}</select></div>
+      <div class="field"><label>Дата народження</label>
+        <input type="date" id="sf-born" value="${esc(r?r.born:"")}"></div>
+      <div class="field"><label>Телефон</label>
+        <input type="text" id="sf-phone" value="${esc(r?r.phone:"")}" placeholder="098 123 45 67"></div>
+    </div>
+    ${med?`<div class="grid g2" style="margin-bottom:12px">
+      <div class="field"><label>Інвалідність, група</label>
+        <input type="text" id="sf-disab" value="${esc(r?r.disab:"")}" placeholder="інвалід війни ІІІ групи"></div>
+      <div class="field"><label>Дата переогляду ЕКОПФО</label>
+        <input type="date" id="sf-vlkd" value="${esc(r?r.vlkDate:"")}"></div>
+      <div class="field" style="grid-column:1/-1"><label>ЕКОПФО, підстава</label>
+        <textarea id="sf-vlk" rows="2">${esc(r?r.vlk:"")}</textarea></div>
+    </div>`:""}
+    ${r?`<p class="sub2">Диспансеризація відмічається окремою кнопкою — «Відмітити диспансеризацію».</p>`:""}`,
+    [...(r && ME.admin ? [{t:"Вилучити з картотеки", cls:"danger", f:()=>staffDelModal(id)}] : []),
+     {t:"Зберегти", cls:"primary", f:()=>{
+      const nm = $("#sf-name").value.trim();
+      if(!nm) return toast("Вкажіть ПІБ", true);
+      const dup = staffByName(nm);
+      if(dup && (!r || dup.id !== r.id)) return toast("Така людина вже є в картотеці", true);
+      const rk = fixRank($("#sf-rank").value);
+      const o = r || {id:uid("sf"), at:Date.now()};
+      o.name = nm; o.rank0 = rk.raw; o.rank = rk.rank; o.cadet = rk.cadet;
+      o.unit = $("#sf-unit").value.trim();
+      o.card = $("#sf-card").value.trim();
+      o.cat  = $("#sf-cat").value || "";
+      o.born = $("#sf-born").value || "";
+      o.phone = fixPhone($("#sf-phone").value);
+      if(med){ o.disab = $("#sf-disab").value.trim(); o.vlk = $("#sf-vlk").value.trim();
+        o.vlkDate = $("#sf-vlkd").value || ""; }
+      o.by = ME.name;
+      if(!r){ S.staff = S.staff || []; S.staff.push(o); }
+      log("Система", `${r?"Змінено":"Додано"} запис картотеки: ${nm}${o.unit?" · "+o.unit:""}`);
+      save(); close(); render(); toast(r?"Збережено":"Додано до картотеки");
+    }},{t:"Скасувати", f:close}]);
+}
+
+function staffDelModal(id){
+  const r = staffBy(id); if(!r) return;
+  modal("Вилучити з картотеки?", `<p>Запис <b>${esc(r.name)}</b> буде вилучено. Виписані призначення
+    та рецепти лишаються в журналах — вони зберігають ПІБ окремо.</p>`,
+    [{t:"Вилучити", cls:"danger", f:()=>{
+      S.staff = staffAll().filter(x=>x.id!==id);
+      log("Система", `Вилучено з картотеки: ${r.name}`);
+      save(); close(); render(); toast("Вилучено");
+    }},{t:"Скасувати", f:()=>staffEditModal(id)}]);
+}
+
+/* --- відмітка проходження --- */
+function dzMarkModal(id){
+  if(!canStaffEdit()) return toast("Відмічати може старша медсестра, пост або адміністратор", true);
+  const r = staffBy(id); if(!r) return toast("Запис не знайдено", true);
+  modal(`Диспансеризація — ${esc(r.name)}`, `
+    <p class="sub2" style="margin-top:0">${esc(staffLine(r)||"—")}</p>
+    <div class="grid g2" style="margin-bottom:12px">
+      <div class="field"><label>Запланована дата</label>
+        <input type="date" id="dm-plan" value="${esc(r.plan||"")}"></div>
+      <div class="field"><label>Фактична дата проходження</label>
+        <input type="date" id="dm-fact" value="${esc(r.fact||"")}"></div>
+      <div class="field"><label>Стан</label>
+        <select id="dm-st"><option value="">не планувався</option>
+          ${DZ.map(d=>`<option value="${d[0]}" ${r.status===d[0]?"selected":""}>${d[1]}</option>`).join("")}</select></div>
+      <div class="field"><label>Примітка</label>
+        <input type="text" id="dm-note" value="${esc(r.note||"")}" placeholder="відрядження по 16.12.2026"></div>
+    </div>
+    <div class="row"><button type="button" class="btn sm" id="dm-today">Пройшов сьогодні</button></div>`,
+    [{t:"Зберегти", cls:"primary", f:()=>{
+      const was = [r.plan, r.fact, r.status, r.note].join("|");
+      r.plan = $("#dm-plan").value || "";
+      r.fact = $("#dm-fact").value || "";
+      r.note = $("#dm-note").value.trim();
+      r.status = $("#dm-st").value || (r.fact ? "ok" : dzStatus(r.note));
+      if([r.plan, r.fact, r.status, r.note].join("|") !== was)
+        log("Система", `Диспансеризація ${r.name}: ${DZ_NAME(r.status)}${r.fact?" від "+dstr(r.fact):""}`);
+      save(); close(); render(); toast("Відмічено");
+    }},{t:"Скасувати", f:close}]);
+  $("#dm-today").onclick = ()=>{
+    $("#dm-fact").value = ymd(today());
+    $("#dm-st").value = "ok";
+    if(!$("#dm-note").value.trim()) $("#dm-note").value = "Пройшов";
+  };
+}
+
+/* --- вивантаження --- */
+function staffExport(list){
+  const med = canStaffMed();
+  const a = [["№ п/п","Звання","ПІБ","Підрозділ","№ амбулаторної картки","Дата народження","Вік",
+    "Телефон","Категорія обліку","Диспансеризація","Запланована дата","Фактична дата","Примітка"]
+    .concat(med?["Інвалідність, група","ЕКОПФО, Підстава","Дата переогляду ЕКОПФО"]:[])];
+  list.forEach((r,i)=>a.push([i+1, r.rank0||r.rank||"", r.name, r.unit||"", r.card||"",
+    r.born?dstr(r.born):"", ageOf(r.born) ?? "", r.phone||"", CAT_NAME(staffCat(r)),
+    r.status?DZ_NAME(r.status):"", r.plan?dstr(r.plan):"", r.fact?dstr(r.fact):"", r.note||""]
+    .concat(med?[r.disab||"", r.vlk||"", r.vlkDate?dstr(r.vlkDate):""]:[])));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), "Картотека");
+  XLSX.writeFile(wb, "kartoteka-" + ymd(today()) + ".xlsx");
+  toast("Файл сформовано");
+}
+
+/* вивантаження у той самий шаблон, що й вихідний файл */
+function dzExport(list){
+  const med = canStaffMed();
+  const a = [["№п/п","Звання","ПІБ","підрозділ","№ амбулаторної картки","Дата народження","Телефон",
+    "Запланована дата проходження","Фактична дата проходження","Примітка","Інвалідність, група",
+    "ЕКОПФО, Підстава","Дата переогляду ЕКОПФО"]];
+  list.slice().sort((x,y)=>String(x.name).localeCompare(String(y.name),"uk")).forEach((r,i)=>
+    a.push([i+1, r.rank0||r.rank||"", r.name, r.unit||"", r.card||"",
+      r.born?dstr(r.born):"", r.phone||"",
+      r.plan?r.plan.replace(/-/g,"."):"", r.fact?dstr(r.fact):"", r.note||"",
+      med?(r.disab||""):"", med?(r.vlk||""):"", med&&r.vlkDate?dstr(r.vlkDate):""]));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), "Лист1");
+  /* зведення по підрозділах — другим аркушем */
+  const byU = new Map();
+  list.forEach(r=>{ const u = r.unit||"без підрозділу";
+    if(!byU.has(u)) byU.set(u,{all:0, ok:0});
+    const o = byU.get(u); o.all++; if(["ok","vlk"].includes(r.status)) o.ok++; });
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(
+    [["Підрозділ","Усього","Пройшли","Охоплення, %"]].concat(
+      [...byU.entries()].map(([u,o])=>[u, o.all, o.ok, Math.round(o.ok/o.all*100)]))), "Зведення");
+  XLSX.writeFile(wb, "dyspanseryzaciya-" + ymd(today()) + ".xlsx");
+  log("Система", `Вивантажено журнал диспансеризації: ${list.length} осіб`);
+  toast("Файл сформовано");
+}
+
+/* --- завантаження картотеки з Excel ---
+   Шапка розпізнається за назвами граф, тому порядок стовпців не важливий.
+   Усе, що виглядає сумнівно, показуємо окремим звітом до запису в базу. */
+function staffImportModal(){
+  if(!canStaffEdit()) return toast("Завантажувати картотеку може старша медсестра, пост або адміністратор", true);
+  let parsed = null, mode = "merge";
+  modal("Завантажити особовий склад з Excel", `
+    <p class="sub2" style="margin-top:0">Підійде ваш файл диспансеризації. Потрібні графи:
+      <b>ПІБ</b> обов'язково, далі — звання, підрозділ, № амбулаторної картки, дата народження,
+      телефон, запланована та фактична дати проходження, примітка, інвалідність, ЕКОПФО.
+      Назви граф можуть бути в будь-якому порядку.</p>
+    <div class="field"><label>Як поєднати з тим, що вже є</label>
+      <select id="si-mode">
+        <option value="merge">оновити наявних і додати нових (за ПІБ)</option>
+        <option value="add">додати лише тих, кого ще немає</option>
+        <option value="replace">замінити картотеку повністю</option>
+      </select></div>
+    <div class="row" style="margin:12px 0">
+      <button type="button" class="btn primary" id="si-pick">Вибрати файл</button>
+      <button type="button" class="btn" id="si-tpl">Завантажити шаблон</button>
+      <input type="file" id="si-file" accept=".xlsx,.xls,.csv" hidden>
+      <span class="sub2" id="si-info" style="flex:1"></span></div>
+    <div id="si-prev"></div>`,
+    [{t:"Записати в картотеку", cls:"primary", f:apply},{t:"Скасувати", f:close}]);
+
+  $("#si-mode").onchange = e => { mode = e.target.value; };
+  $("#si-pick").onclick = ()=>$("#si-file").click();
+  $("#si-file").onchange = e => { const f = e.target.files[0]; if(f) read(f); };
+  $("#si-tpl").onclick = ()=>{
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ["№п/п","Звання","ПІБ","підрозділ","№ амбулаторної картки","Дата народження","Телефон",
+       "Запланована дата проходження","Фактична дата проходження","Примітка","Інвалідність, група",
+       "ЕКОПФО, Підстава","Дата переогляду ЕКОПФО"],
+      [1,"ст. лейтенант","Приклад Петро Іванович","МЧ","9402/015ф","1990-05-14","098 123 45 67",
+       "2026.11.20","2026-11-28","Пройшов","",""]]), "Лист1");
+    XLSX.writeFile(wb, "shablon-osobovyi-sklad.xlsx");
+  };
+
+  function read(f){
+    const fr = new FileReader();
+    fr.onload = ev => {
+      try{
+        const wb = XLSX.read(ev.target.result, {type:"array", cellDates:true});
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        parse(XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:""}), f.name);
+      }catch(err){ toast("Не вдалося прочитати файл: " + err.message, true); }
+    };
+    fr.readAsArrayBuffer(f);
+  }
+
+  /* шапка: шукаємо графи за змістом назви */
+  function mapCols(row){
+    const m = {};
+    (row||[]).forEach((c,i)=>{
+      const s = String(c||"").toLowerCase().replace(/\s+/g," ").trim();
+      if(!s) return;
+      const put = (k)=>{ if(m[k] == null) m[k] = i; };
+      if(/піб|прізвище|ф\.?і\.?о/.test(s)) put("name");
+      else if(/звання/.test(s)) put("rank");
+      else if(/підрозділ|частина|відділ/.test(s)) put("unit");
+      else if(/картк|карти|амбулатор/.test(s)) put("card");
+      else if(/народж/.test(s)) put("born");
+      else if(/телеф|моб/.test(s)) put("phone");
+      else if(/заплан|план/.test(s)) put("plan");
+      else if(/фактич|факт/.test(s)) put("fact");
+      else if(/інвалід/.test(s)) put("disab");
+      else if(/переогляд/.test(s)) put("vlkDate");
+      else if(/екопфо|влк|підстав/.test(s)) put("vlk");
+      else if(/приміт|стан|відмітк/.test(s)) put("note");
+    });
+    return m;
+  }
+
+  function parse(aoa, fname){
+    let hi = -1, map = null;
+    for(let i=0;i<Math.min(aoa.length,20);i++){
+      const m = mapCols(aoa[i]);
+      if(m.name != null){ hi = i; map = m; break; }
+    }
+    if(hi < 0){
+      $("#si-prev").innerHTML = `<div class="empty"><strong>Не знайдено графу «ПІБ»</strong>
+        Перевірте, що в шапці таблиці є стовпець з прізвищами.</div>`;
+      parsed = null; return;
+    }
+    const rows = [], warn = {dupName:[], dupCard:[], noUnit:[], badRank:[], badDate:[]};
+    const seen = new Map(), cards = new Map();
+    for(let i=hi+1;i<aoa.length;i++){
+      const r = aoa[i]; if(!r) continue;
+      const name = String(r[map.name]||"").replace(/\s+/g," ").trim();
+      if(!name || /^разом|^усього|^всього/i.test(name)) continue;
+      const rk = fixRank(map.rank != null ? r[map.rank] : "");
+      const note = map.note != null ? String(r[map.note]||"").replace(/\s+/g," ").trim() : "";
+      const plan = fixDate(map.plan != null ? r[map.plan] : "");
+      const fact = fixDate(map.fact != null ? r[map.fact] : "");
+      const o = {
+        name, rank0: rk.raw, rank: rk.rank, cadet: rk.cadet,
+        unit: map.unit != null ? String(r[map.unit]||"").replace(/\s+/g," ").trim() : "",
+        card: map.card != null ? String(r[map.card]||"").trim() : "",
+        born: fixDate(map.born != null ? r[map.born] : ""),
+        phone: fixPhone(map.phone != null ? r[map.phone] : ""),
+        plan, fact, note,
+        status: fact ? (dzStatus(note) || "ok") : dzStatus(note),
+        disab: map.disab != null ? String(r[map.disab]||"").trim() : "",
+        vlk:   map.vlk   != null ? String(r[map.vlk]||"").trim()   : "",
+        vlkDate: fixDate(map.vlkDate != null ? r[map.vlkDate] : "")
+      };
+      const k = nameKey(name);
+      if(seen.has(k)){ warn.dupName.push(name); continue; }
+      seen.set(k, o);
+      if(o.card){ if(cards.has(o.card)) warn.dupCard.push(`${o.card}: ${cards.get(o.card)} і ${name}`);
+        else cards.set(o.card, name); }
+      if(!o.unit) warn.noUnit.push(name);
+      if(rk.raw && !RANKS.includes(rk.rank) && !/генерал|рекрут|професор/i.test(rk.rank)) warn.badRank.push(`${name} — «${rk.raw}»`);
+      if((map.plan != null && r[map.plan] && !plan) || (map.fact != null && r[map.fact] && !fact))
+        warn.badDate.push(name);
+      rows.push(o);
+    }
+    parsed = rows;
+    const have = staffAll();
+    const fresh = rows.filter(o => !staffByName(o.name)).length;
+    const st = collectBy(rows, o => o.status);
+    const units = new Set(rows.map(o=>o.unit).filter(Boolean));
+    $("#si-info").textContent = fname + " · " + rows.length + " записів";
+    $("#si-prev").innerHTML = `
+      <div class="grid g4" style="margin:12px 0">
+        <div class="stat acc"><div class="eyebrow">Прочитано</div><div class="v">${rows.length}</div>
+          <div class="n">${fresh} нових, ${rows.length-fresh} уже є</div></div>
+        <div class="stat"><div class="eyebrow">Підрозділів</div><div class="v">${units.size}</div>
+          <div class="n">у картотеці зараз ${have.length}</div></div>
+        <div class="stat ok"><div class="eyebrow">Пройшли</div><div class="v">${(st.ok||0)+(st.vlk||0)}</div>
+          <div class="n">${rows.filter(o=>o.fact).length} з фактичною датою</div></div>
+        <div class="stat ${Object.values(warn).some(x=>x.length)?"warn":""}"><div class="eyebrow">Потребує уваги</div>
+          <div class="v">${Object.values(warn).reduce((s,x)=>s+x.length,0)}</div>
+          <div class="n">розбіжностей у файлі</div></div>
+      </div>
+      ${Object.values(warn).some(x=>x.length) ? `<div class="field"><label>Звіт про розбіжності</label>
+        ${warn.dupName.length?`<p class="sub2" style="margin:3px 0">Повтори ПІБ у файлі (взято перший): ${warn.dupName.slice(0,6).map(esc).join(", ")}${warn.dupName.length>6?` та ще ${warn.dupName.length-6}`:""}</p>`:""}
+        ${warn.dupCard.length?`<p class="sub2" style="margin:3px 0">Один номер картки у різних людей: ${warn.dupCard.slice(0,5).map(esc).join("; ")}${warn.dupCard.length>5?` та ще ${warn.dupCard.length-5}`:""}</p>`:""}
+        ${warn.noUnit.length?`<p class="sub2" style="margin:3px 0">Без підрозділу: ${warn.noUnit.slice(0,5).map(esc).join(", ")}${warn.noUnit.length>5?` та ще ${warn.noUnit.length-5}`:""}</p>`:""}
+        ${warn.badRank.length?`<p class="sub2" style="margin:3px 0">Звання не з довідника (запишемо як у файлі): ${warn.badRank.slice(0,5).map(esc).join("; ")}${warn.badRank.length>5?` та ще ${warn.badRank.length-5}`:""}</p>`:""}
+        ${warn.badDate.length?`<p class="sub2" style="margin:3px 0">Дату не розпізнано: ${warn.badDate.slice(0,5).map(esc).join(", ")}${warn.badDate.length>5?` та ще ${warn.badDate.length-5}`:""}</p>`:""}
+      </div>`:""}
+      <div class="field"><label>Стани проходження у файлі</label>
+        <p class="sub2" style="margin:0">${DZ.filter(d=>st[d[0]]).map(d=>`${d[1]} — ${st[d[0]]}`).join(" · ")
+          + (st[""]?` · не планувався — ${st[""]}`:"")}</p></div>
+      <div class="tw" style="max-height:220px"><table><thead><tr><th>Звання</th><th>ПІБ</th><th>Підрозділ</th>
+        <th>Картка</th><th>Телефон</th><th>План</th><th>Факт</th><th>Стан</th></tr></thead><tbody>
+        ${rows.slice(0,60).map(o=>`<tr><td class="sub2">${esc(o.rank0||"—")}</td>
+          <td class="name">${esc(o.name)}</td><td>${esc(o.unit||"—")}</td>
+          <td class="mono sub2">${esc(o.card||"—")}</td><td class="mono sub2">${esc(o.phone||"—")}</td>
+          <td class="mono sub2">${o.plan?dstr(o.plan):"—"}</td><td class="mono sub2">${o.fact?dstr(o.fact):"—"}</td>
+          <td class="sub2">${o.status?DZ_NAME(o.status):"—"}</td></tr>`).join("")}
+      </tbody></table></div>
+      ${rows.length>60?`<p class="sub2">Показано перші 60 із ${rows.length}.</p>`:""}`;
+  }
+
+  function apply(){
+    if(!parsed || !parsed.length) return toast("Спершу виберіть файл", true);
+    S.staff = S.staff || [];
+    let add = 0, upd = 0;
+    if(mode === "replace"){
+      const before = S.staff.length;
+      S.staff = parsed.map(o => Object.assign({id:uid("sf"), at:Date.now(), by:ME.name}, o));
+      add = S.staff.length;
+      log("Система", `Картотеку особового складу замінено: було ${before}, стало ${add}`);
+    }else{
+      parsed.forEach(o=>{
+        const ex = staffByName(o.name);
+        if(ex){
+          if(mode === "add") return;
+          /* не затираємо заповнене порожнім */
+          Object.keys(o).forEach(k=>{ if(o[k] !== "" && o[k] != null) ex[k] = o[k]; });
+          ex.by = ME.name; upd++;
+        }else{
+          S.staff.push(Object.assign({id:uid("sf"), at:Date.now(), by:ME.name}, o));
+          add++;
+        }
+      });
+      log("Система", `Завантажено особовий склад: додано ${add}, оновлено ${upd}`);
+    }
+    save(); close(); render();
+    toast(`Картотека: +${add}${upd?`, оновлено ${upd}`:""}`);
+  }
+}
+/* дрібний помічник: згрупувати й порахувати */
+function collectBy(arr, f){
+  const o = {}; arr.forEach(x=>{ const k = f(x); o[k] = (o[k]||0)+1; }); return o;
 }
 
 /* ---------- модалка ----------
