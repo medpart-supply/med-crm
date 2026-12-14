@@ -914,7 +914,7 @@ const LOCS = {
 const ORDER = ["apteka","senior","feldsher","doctors","post"];
 const STOCK = ["apteka","senior","feldsher","post"];   // де медикаменти реально зберігаються
 const SKEY = "medcrm:v1";
-const BUILD = "збірка 05.12.2026 · перенесення між списками";
+const BUILD = "збірка 14.12.2026 · скасування видачі за заявкою";
 
 let S = null;          // стан
 let tab = "dash";      // активна вкладка
@@ -6005,11 +6005,16 @@ function viewReq(){
             <th class="num">Позицій</th><th>Стан</th><th></th></tr></thead><tbody>
           ${doneReq.map(r=>`<tr><td class="mono">${r.no}</td><td>${LOCS[r.from].name}</td><td>${LOCS[r.to].name}</td>
             <td class="mono sub2">${dtstr(r.created)}</td><td class="mono sub2">${r.closed?dtstr(r.closed):"—"}</td>
-            <td class="num">${r.lines.length}</td><td>${statusTag(r)}</td>
-            <td><button class="btn sm" data-view="${r.id}">Деталі</button></td></tr>`).join("")}
+            <td class="num">${r.lines.length}</td>
+            <td>${statusTag(r)}${r.undo?`<div class="sub2">видачу скасував ${esc(r.undo.by)}</div>`:""}</td>
+            <td style="white-space:nowrap;text-align:right">
+              <button class="btn sm" data-view="${r.id}">Деталі</button>
+              ${["issued","partial"].includes(r.status) && r.lines.some(l=>(l.got||0)>0.0001) && canUndoReq(r)
+                ? `<button class="btn sm danger" data-rundo="${r.id}">Скасувати видачу</button>` : ""}</td></tr>`).join("")}
         </tbody></table></div>` : `<div class="empty"><strong>Історія заявок порожня</strong>Тут з'являться виконані та відхилені заявки.</div>`}
       </div>`;
     $("#rbody").querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>reqDetails(b.dataset.view));
+    $("#rbody").querySelectorAll("[data-rundo]").forEach(b=>b.onclick=()=>reqUndoModal(b.dataset.rundo));
     $("#rbody").querySelectorAll("[data-setcat]").forEach(b=>b.onclick=()=>setCatModal(b.dataset.setcat));
     $("#rbody").querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>undoRxModal(b.dataset.undo));
     $("#rbody").querySelectorAll("[data-fix]").forEach(b=>b.onclick=()=>rxFixModal(b.dataset.fix));
@@ -7067,12 +7072,15 @@ function issueModal(id){
   function go(){
     const give = [...document.querySelectorAll("[data-i]")].map(i=>parseFloat(i.value)||0);
     if(give.every(g=>g<=0)) return toast("Вкажіть кількість хоча б для однієї позиції", true);
+    delete r.undo;                       /* нова видача — попереднє скасування вже в журналі */
     let full = true, parts = [];
     r.lines.forEach((l,i)=>{
       const want = Math.min(give[i], avail(src,l.itemId));
       if(want>0){
         const {taken} = takeFEFO(src, l.itemId, want);
         taken.forEach(t=>addBatch(r.from, l.itemId, t.qty, t.price, t.expiry, t.src));
+        /* партії зберігаємо: якщо видачу скасують, повернемо саме ці */
+        l.parts = taken.map(t=>({qty:t.qty, price:t.price, expiry:t.expiry, src:t.src}));
         l.got = want;
       }
       if((l.got||0) + 0.0001 < l.want) full = false;
@@ -7095,6 +7103,86 @@ function rejectModal(id){
       close(); toast("Заявку відхилено"); render();
     }}]);
 }
+/* --- скасування вже проведеної видачі за заявкою ---
+   Повертає медикаменти з того складу, куди їх видали, назад постачальнику.
+   Повернути можна лише те, що там ще лежить: витрачене вже пішло в рецепти
+   й списання. Партії, ціни й терміни відновлюються ті самі. */
+const canUndoReq = r => ME && (ME.admin || ME.loc === r.to || ME.loc === r.from);
+
+function reqUndoModal(id){
+  const r = S.requests.find(x=>x.id===id);
+  if(!r) return toast("Заявку не знайдено", true);
+  if(!["issued","partial"].includes(r.status)) return toast("Скасувати можна лише проведену видачу", true);
+  if(!canUndoReq(r)) return toast("Скасувати видачу може завідувач аптеки або матеріально відповідальний за склад", true);
+
+  const rows = r.lines.filter(l => (l.got||0) > 0.0001).map(l=>{
+    const it = item(l.itemId);
+    const have = avail(r.from, l.itemId);           /* скільки ще є в отримувача */
+    return {l, it, have, back:Math.min(l.got, have)};
+  });
+  if(!rows.length) return toast("За цією заявкою нічого не видавали", true);
+  const short = rows.filter(x => x.back + 0.0001 < x.l.got);
+
+  modal(`Скасувати видачу за заявкою ${r.no}`, `
+    <p class="sub2" style="margin-top:0">${LOCS[r.to].name} → ${LOCS[r.from].name}, проведено ${
+      r.closed?dtstr(r.closed):"—"}. Медикаменти повернуться на склад <b>${LOCS[r.to].name}</b>
+      тими самими партіями, з тими ж цінами й термінами.</p>
+    <div class="tw" style="max-height:300px"><table><thead><tr><th>Препарат</th>
+      <th class="num">Видано</th><th class="num">Є зараз у ${LOCS[r.from].short}</th>
+      <th class="num">Повернути</th></tr></thead><tbody>
+      ${rows.map((x,i)=>`<tr><td class="name">${esc(x.it.name)}<div class="sub2 mono">${esc(x.it.nomen||"—")}</div></td>
+        <td class="num">${qty(x.l.got)} ${esc(x.it.unit)}<span class="sub2">${pcLabel(x.it, x.l.got)}</span></td>
+        <td class="num ${x.have + 0.0001 < x.l.got ? "" : "sub2"}" style="${
+          x.have + 0.0001 < x.l.got ? "color:var(--warn);font-weight:600" : ""}">${qty(x.have)}</td>
+        <td class="num"><input type="number" step="0.001" min="0" max="${x.have}" data-ur="${i}"
+          value="${qty0(x.back)}" style="width:104px;text-align:right"></td></tr>`).join("")}
+    </tbody></table></div>
+    ${short.length ? `<p class="sub2" style="color:var(--warn);margin:10px 0 0">Частину вже витрачено,
+      тому повернути все не вийде: ${short.map(x=>esc(x.it.name) + " — бракує " + qty(x.l.got - x.have)).join("; ")}.
+      Решта повернеться, а в заявці лишиться фактично видана кількість.</p>`:""}
+    <div class="field" style="margin-top:12px"><label>Що робимо із заявкою далі</label>
+      <select id="ur-next">
+        <option value="pending">повернути на видачу — аптека видасть заново</option>
+        <option value="cancelled">скасувати заявку повністю</option>
+      </select></div>
+    <div class="field"><label>Причина (запишеться в журнал)</label>
+      <input type="text" id="ur-why" placeholder="наприклад: видано помилково не за тією заявкою"></div>`,
+    [{t:"Скасувати видачу", cls:"danger", f:()=>{
+      const vals = [...document.querySelectorAll("[data-ur]")].map(i=>Math.max(0, parseFloat(i.value)||0));
+      const next0 = document.getElementById("ur-next").value;
+      /* якщо повертати вже нічого (усе витрачено), заявку все одно можна закрити */
+      if(!vals.some(v=>v>0.0001) && next0 !== "cancelled")
+        return toast("Повертати нічого. Щоб закрити заявку, виберіть «скасувати заявку повністю»", true);
+      for(let i=0;i<rows.length;i++) if(vals[i] > rows[i].have + 0.0001)
+        return toast(`${rows[i].it.name}: на складі ${LOCS[r.from].short} лише ${qty(rows[i].have)}`, true);
+      const next = next0;
+      const why = document.getElementById("ur-why").value.trim();
+      const back = [];
+      rows.forEach((x,i)=>{
+        let need = vals[i]; if(need < 0.0001) return;
+        /* знімаємо з отримувача і кладемо постачальнику тими партіями, що є */
+        const {taken} = takeFEFO(r.from, x.l.itemId, need);
+        const got = taken.reduce((a,t)=>a+t.qty, 0);
+        taken.forEach(t=>addBatch(r.to, x.l.itemId, t.qty, t.price, t.expiry, t.src));
+        x.l.got = Math.max(0, Math.round((x.l.got - got)*100000)/100000);
+        if(x.l.got < 0.0001){ x.l.got = 0; delete x.l.parts; }
+        back.push(`${x.it.name} — ${qty(got)} ${x.it.unit}`);
+      });
+      const left = r.lines.some(l => (l.got||0) > 0.0001);
+      if(next === "cancelled"){ r.status = "cancelled"; r.closed = Date.now(); }
+      else if(!left){ r.status = "pending"; r.closed = null; r.by = null; }  /* знову в черзі на видачу */
+      else { r.status = "partial"; }
+      r.undo = {at:Date.now(), by:ME.name, why, back:back.slice()};
+      log("Виправлення", `Скасовано видачу за заявкою ${r.no}: `
+        + (back.length ? `повернуто на склад ${LOCS[r.to].name} — ${back.join("; ")}. `
+                       : `повертати не було чого, видане вже витрачено. `)
+        + `Заявка: ${next === "cancelled" ? "скасована" : left ? "лишилась частковою" : "знову в очікуванні"}`
+        + (why ? ` — ${why}` : ""), {req:r.no});
+      save(); close(); render();
+      toast("Видачу скасовано, залишки повернуто");
+    }},{t:"Назад", f:close}]);
+}
+
 function reqDetails(id){
   const r = S.requests.find(x=>x.id===id);
   modal("Заявка " + r.no, `
@@ -7105,11 +7193,16 @@ function reqDetails(id){
     </div>
     ${r.note?`<p class="sub2">Примітка: ${esc(r.note)}</p>`:""}
     ${r.reason?`<p class="sub2" style="color:var(--crit)">Причина відмови: ${esc(r.reason)}</p>`:""}
+    ${r.undo?`<p class="sub2" style="color:var(--crit)">Видачу скасовано ${dtstr(r.undo.at)}, ${esc(r.undo.by)}${
+      r.undo.why?" — "+esc(r.undo.why):""}. Повернуто: ${esc((r.undo.back||[]).join("; "))}</p>`:""}
     <table><thead><tr><th>Препарат</th><th class="num">Замовлено</th><th class="num">Видано</th></tr></thead><tbody>
       ${r.lines.map(l=>{const it=item(l.itemId);return `<tr><td>${esc(it.name)}</td>
         <td class="num">${qty(l.want)} ${esc(it.unit)}<span class="sub2">${pcLabel(it, l.want)}</span></td>
         <td class="num" style="color:${l.got>=l.want?"var(--ok)":"var(--warn)"}">${qty(l.got||0)}</td></tr>`}).join("")}
-    </tbody></table>`, [{t:"Закрити", f:close}]);
+    </tbody></table>`,
+    [...(["issued","partial"].includes(r.status) && r.lines.some(l=>(l.got||0)>0.0001) && canUndoReq(r)
+      ? [{t:"Скасувати видачу", cls:"danger", f:()=>reqUndoModal(id)}] : []),
+     {t:"Закрити", f:close}]);
 }
 
 /* =========== ВКЛАДКА: ЖУРНАЛИ =========== */
