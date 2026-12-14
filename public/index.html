@@ -914,7 +914,7 @@ const LOCS = {
 const ORDER = ["apteka","senior","feldsher","doctors","post"];
 const STOCK = ["apteka","senior","feldsher","post"];   // де медикаменти реально зберігаються
 const SKEY = "medcrm:v1";
-const BUILD = "збірка 14.12.2026 · скасування видачі за заявкою";
+const BUILD = "збірка 14.12.2026 · документи править аптека";
 
 let S = null;          // стан
 let tab = "dash";      // активна вкладка
@@ -2450,7 +2450,7 @@ function countsModal(){
 /* ---------- обнулення залишків одного складу ----------
    Потрібне, коли облік розійшовся з дійсністю і простіше внести фактичні
    залишки заново. Перед обнуленням знімається знімок, тож повернути можна. */
-const canWipe = loc => ME && (ME.admin || ME.loc === loc || (ME.loc === "senior" && loc === "post"));
+const canWipe = loc => ME && (ME.admin || ME.loc === "apteka");
 
 function wipeLocModal(loc){
   if(!LOCS[loc] || !STOCK.includes(loc)) return;
@@ -2764,8 +2764,7 @@ const DOC_FIELDS = [
 ];
 /* ---------- скасування виданого призначення ----------
    Медикаменти повертаються на ті самі підрозділи й партії, з яких були списані. */
-const canUndo = r => ME.admin || S.role === "senior" ||
-  (r.by === ME.name) || (rxChain(r).includes(S.role) && (r.lines||[]).some(l => (l.from||[]).some(f => f.loc === S.role)));
+const canUndo = r => ME && (ME.admin || S.role === "apteka" || r.by === ME.name);
 
 /* ---------- виправлення виданої кількості ----------
    Різниця дорівнює руху залишків: менше — повертаємо на партії, більше — доспискуємо FEFO. */
@@ -3512,7 +3511,7 @@ function invDetails(id){
 /* Зміни по вже оприбуткованій накладній: кількість, ціна, термін, склад.
    Правити можна лише те, що ще лежить на залишках: витрачене вже пішло
    у рецепти й списання, тому зменшити нижче витраченого не дає. */
-const canEditInv = r => ME && (ME.admin || ME.loc === r.loc || (ME.loc === "senior" && r.loc === "post"));
+const canEditInv = r => ME && (ME.admin || ME.loc === "apteka");
 
 function invEditModal(id){
   const r = (S.receipts||[]).find(x => x.id === id);
@@ -7107,7 +7106,9 @@ function rejectModal(id){
    Повертає медикаменти з того складу, куди їх видали, назад постачальнику.
    Повернути можна лише те, що там ще лежить: витрачене вже пішло в рецепти
    й списання. Партії, ціни й терміни відновлюються ті самі. */
-const canUndoReq = r => ME && (ME.admin || ME.loc === r.to || ME.loc === r.from);
+/* Документ видачі належить аптеці: правити й скасовувати його може лише вона.
+   Отримувач бачить розбіжність і звертається до завідувача аптеки. */
+const canUndoReq = r => ME && (ME.admin || ME.loc === "apteka");
 
 function reqUndoModal(id){
   const r = S.requests.find(x=>x.id===id);
